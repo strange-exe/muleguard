@@ -13,6 +13,11 @@ Who it is for: a fraud analyst reviewing alerts at a bank or payments operator.
 **Live demo:** https://muleguard-exe.streamlit.app/ (Streamlit Community Cloud; it may
 take a minute to wake if nobody has opened it recently).
 
+![Dashboard network view: about fifteen clusters of flagged accounts, red diamonds for high risk and amber squares for medium risk, joined by arrows to grey crosses that mark cash or crypto exits.](docs/images/network.png)
+
+*Network view for one simulated month (`standard`, seed 42). Each cluster is one suspected
+ring; dark triangles are unflagged go-between accounts marked for review.*
+
 ## Quick start
 
 Python 3.12 is the deployment target; the full test suite also passes on Python 3.13.
