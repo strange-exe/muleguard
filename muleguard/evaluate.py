@@ -137,6 +137,9 @@ def find_rings(
         (first and last transaction touching a member).
     """
     ids = pd.Index(scored.index.astype(str))
+    # Same id type as compute_features uses, or numeric ids would match nothing.
+    transactions = transactions.assign(src=transactions["src"].astype(str),
+                                       dst=transactions["dst"].astype(str))
     flag = _flag_mask(scored, threshold, flagged)
     flagged_set = set(flag[flag].index.astype(str))
     tx_int = _internal(transactions, ids)

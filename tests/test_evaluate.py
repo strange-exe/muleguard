@@ -535,3 +535,23 @@ def test_pipeline_exact_counts_standard_42(result):
     that moves these counts must be deliberate and re-benchmarked."""
     m = result["metrics"]
     assert (m["n_flagged"], m["tp"], m["fp"], m["fn"]) == (108, 102, 6, 4)
+
+
+def test_find_rings_works_when_account_ids_are_numbers():
+    """Features cast ids to text; ring clustering must match them the same way."""
+    import pandas as pd
+
+    from muleguard.features import compute_features
+    from muleguard.scoring import score_accounts
+    t0 = pd.Timestamp("2025-06-01 09:00")
+    accounts = pd.DataFrame({"account_id": [1, 2, 3], "bank": ["A", "B", "C"],
+                             "opened_at": pd.Timestamp("2025-05-20")})
+    rows = [(t0 + pd.Timedelta(minutes=i), 900 + i, 1, 20000.0, "UPI", True) for i in range(5)]
+    rows += [(t0 + pd.Timedelta(hours=1), 1, 2, 99000.0, "IMPS", False),
+             (t0 + pd.Timedelta(hours=2), 2, 3, 98000.0, "IMPS", False),
+             (t0 + pd.Timedelta(hours=3), 3, "CASH", 97000.0, "ATM", False)]
+    tx = pd.DataFrame(rows, columns=["timestamp", "src", "dst", "amount", "channel", "reported"])
+    tx.insert(0, "txn_id", range(len(tx)))
+    scored = score_accounts(compute_features(accounts, tx))
+    members, summary = find_rings(scored, tx, 50, accounts=accounts.astype({"account_id": str}))
+    assert set(members["account_id"]) == {"1", "2", "3"} and len(summary) == 1

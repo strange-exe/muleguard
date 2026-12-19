@@ -321,3 +321,37 @@ def test_chain_signal_needs_a_sender_that_passes_money_on_quickly():
     f = compute_features(acc, tx, as_of=T0 + pd.Timedelta(days=10))
     assert f.loc["X", "in_from_fast_share"] == pytest.approx(1.0)
     assert f.loc["Y", "in_from_fast_share"] == 0
+
+
+def _fan_out_ring(n_mules: int, reported: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Victims -> collector -> hub -> n mules -> cash: a ring shaped like a payroll run."""
+    t0 = pd.Timestamp("2025-06-01 09:00")
+    mules = [f"M{i:02d}" for i in range(n_mules)]
+    accounts = pd.DataFrame({"account_id": ["COL", "HUB", *mules], "bank": "B",
+                             "opened_at": pd.Timestamp("2025-05-01")})
+    rows = [(t0 + pd.Timedelta(minutes=i), f"VICTIM{i}", "COL", 6000.0 * n_mules / 12, "UPI", reported)
+            for i in range(12)]
+    rows.append((t0 + pd.Timedelta(hours=1), "COL", "HUB", 6000.0 * n_mules, "IMPS", False))
+    for i, m in enumerate(mules):
+        rows.append((t0 + pd.Timedelta(hours=2, minutes=i), "HUB", m, 6000.0, "IMPS", False))
+        rows.append((t0 + pd.Timedelta(hours=3, minutes=i), m, "CASH", 6000.0, "ATM", False))
+    tx = pd.DataFrame(rows, columns=["timestamp", "src", "dst", "amount", "channel", "reported"])
+    tx.insert(0, "txn_id", [f"T{i:04d}" for i in range(len(tx))])
+    return accounts, tx
+
+
+def test_a_hub_fed_by_reported_fraud_is_not_treated_as_payroll():
+    """Ten or more payees used to make the hub 'payroll' and its mules 'salary-funded'."""
+    from muleguard.scoring import DEFAULT_THRESHOLD, score_accounts
+    for n in (9, 10, 15):
+        accounts, tx = _fan_out_ring(n, reported=True)
+        f = compute_features(accounts, tx)
+        assert (f.loc[f.index.str.startswith("M"), "salary_in_share"] == 0).all(), n
+        scores = score_accounts(f)["score"]
+        assert (scores >= DEFAULT_THRESHOLD).all(), (n, scores.min())
+
+
+def test_text_reported_values_are_refused_not_read_as_true():
+    accounts, tx = _fan_out_ring(3, reported=False)
+    with pytest.raises(ValueError, match="true/false"):
+        compute_features(accounts, tx.assign(reported="False"))
