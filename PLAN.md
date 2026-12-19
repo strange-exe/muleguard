@@ -27,7 +27,7 @@ group flagged accounts into rings, and measure how well this works.
 | Who uses it? | A fraud analyst at a bank or payments operator who reviews alerts |
 | What do they do today? | Simple volume/velocity rules, which raise many false alarms on merchants |
 | Why is ours better? | It looks at *how money moves through* an account, not how busy it is, and explains every alert |
-| How do we measure success? | Precision, recall, false alarms by account type, rings caught, all against a naive baseline with the same number of alerts |
+| How do we measure success? | Precision, recall, PR-AUC, money-weighted recall, false alarms by account type, rings caught, all against simple baselines and trained ML models with the same number of alerts. A ring counts as **caught** when at least half of its member accounts are flagged |
 
 ## 3. How the system fits together
 
@@ -43,7 +43,7 @@ One rule runs through everything: **the detector never reads the labels.** Label
 
 ## 4. The data (all synthetic, as the rules require)
 
-About 2,000 accounts, 5 fictional banks, 30 days, about 63,000 transactions.
+About 2,000 accounts, 5 fictional banks, 30 days.
 Every parameter is in `muleguard/config.py` and is a design assumption, not a real
 statistic. Say this on the slides.
 
@@ -57,19 +57,31 @@ statistic. Say this on the slides.
 | Remitter | Salary in, 70-90% sent to family within hours | Rapid pass-through, like a mule |
 | Landlord | Several rent payments in, loan payment out | Fan-in of large payments |
 | Student | Many small bill-split payments in | Fan-in from many people |
+| Pooler | Savings-circle organiser: members pay in, the pot is paid out within hours | Other people's money passes straight through |
+| Trader | Personal account used for a small business: customer payments in, most paid on to suppliers within a day or two | Fast pass-through, no salary |
+| Regular, one-off | A large loan, sale or family transfer forwarded within a day | An honest large pass-through |
 
-**Mule rings (14 by default):** victims pay a *collector*; money hops through 1 to 3
-*layering* levels across banks, each keeping a 1-3% cut; a *cash-out* account withdraws
-it in ATM-sized chunks.
+Poolers, traders and one-off pass-throughs were added **after** the first benchmark (see
+section 7). Some customer payments to traders and circle instalments are disputed and
+reported, so honest accounts can carry a little reported money.
+
+**Mule rings (14 in each scenario):** victims pay a *collector*; money hops through
+2 to 5 mule accounts across banks, each keeping a 1-3% cut; the last account exits
+through ATM withdrawals in chunks, or through a crypto off-ramp. Some rings are joined
+through one unflagged bridge account (not a hub).
 
 **Hard cases planted on purpose:** slow rings (hold money 18-60 hours), rented old
-accounts, small-amount rings, mules with some normal spending. Only about 35% of victim
-payments are **reported** as fraud, so the detector cannot rely on reports alone.
+accounts, small-amount rings, *camouflaged* mules (some normal spending), mules who keep
+a salary, and mules that forward only part of the money promptly and hold the rest
+longer. Only some victim payments are **reported** as fraud (35% in `standard`, a pure
+assumption, see section 7), so the detector cannot rely on reports alone.
 
-**Two scenarios:**
-- `standard`: the rules were designed while looking at this one.
-- `hard`: more slow/rented/camouflaged mules and fewer reports. We did **not** tune for
-  it. It is our held-out stress test.
+**Three scenarios:**
+- `standard`: the scorecard values were tuned on seeds 1-5 of this one.
+- `hard`: more slow/rented/camouflaged mules, salaried and part-holding mules, more honest
+  look-alikes, and a 20% reporting rate. Held out.
+- `shifted`: a different mix of mechanisms (more off-ramp exits, longer chains, payments
+  split below a limit, reused mules). Held out.
 
 Account IDs are shuffled so an ID reveals nothing about the role (a test checks this).
 
@@ -79,14 +91,16 @@ Each feature answers a question an investigator would ask.
 
 | Feature | Question | How it is computed |
 |---|---|---|
-| `fast_forward_share` | Does money leave as soon as it lands? | Share of inflow that left within 24 h (FIFO, below) |
+| `fwd_share_6h`, `fwd_share_24h`, `fwd_share_72h` | Does money leave as soon as it lands? | Share of inflow that left within 6, 24 or 72 h (FIFO, below) |
 | `median_dwell_hours` | How long does money stay? | Amount-weighted median hold time |
 | `pass_through` | Does it keep anything? | Money out / money in |
 | `taint` | Is the money linked to reported fraud? | Share of inflow traceable to reported payments (below) |
 | `large_cp_banks` | Does it move big sums across banks? | Distinct banks among counterparties of transfers >= Rs 5,000 |
-| `cash_out_share` | Does it leave as cash? | Cash withdrawals / money out |
+| `exit_share` | Does it leave as cash or crypto? | (ATM withdrawals + crypto off-ramp) / money out |
 | `n_in_sources`, `avg_in_amount` | Many small payers or few large ones? | Distinct senders; average incoming payment |
 | `account_age_days` | Recently opened? | Days since opening |
+| `in_from_fast_share` | Is it fed by accounts that pass money straight on? | Share of inflow sent by accounts that themselves forward fast |
+| `salary_in_share` | Is the money its own salary? | Share of inflow that is salary (see the assumption in section 6) |
 
 ### FIFO dwell time (the key idea)
 Treat the account as a queue: each outgoing rupee is matched to the **oldest unspent
@@ -95,19 +109,21 @@ stayed.
 
 Example: an account receives Rs 10,000 at 0 h and Rs 10,000 at 1 h, then sends Rs 9,000
 at 2 h. The 9,000 is matched to the first deposit, so it stayed 2 hours. 9,000 of the
-20,000 received left within 24 h, so `fast_forward_share` = 45%.
+20,000 received left within 24 h, so `fwd_share_24h` = 45%.
 
-A mule's money stays hours. A weekly-settling merchant's stays days.
+A mule's money stays hours. A weekly-settling merchant's stays days. We read three
+windows (6, 24 and 72 hours) so that slower movers are not invisible.
 
 ### Taint (following reported fraud)
 A payment a victim reported is 100% tainted. Taint then travels with the money in
-proportion: if half of an account's inflow is tainted, half of what it sends on is
-treated as tainted. This lets us flag layering accounts two or three hops away from any
-report. A shop that received one small payment from a mule gets almost no taint, because
-that payment is tiny next to its honest income.
+proportion, **in time order**: what an account sends on carries the tainted share of its
+balance *at that moment*, so money sent before a tainted payment arrived is not marked.
+This lets us flag layering accounts several hops away from any report. A shop that
+received one small payment from a mule gets almost no taint, because that payment is
+tiny next to its honest income.
 
-Known simplification: we ignore the order of transactions, so taint is an indicator, not
-a forensic trace.
+Known simplification: taint is pro-rata (a mixing assumption, not a trace of individual
+rupees), so it is an indicator, not a forensic trace.
 
 ## 6. Scoring and reason codes
 
@@ -118,104 +134,168 @@ account gets partial points.
 
 | Code | Signal | Points | From 0 points ... to full points |
 |---|---|---|---|
-| R1 | Rapid pass-through | 30 | 30% ... 80% of inflow gone within 24 h |
-| R3 | Funds from reported fraud | 25 | taint 5% ... 40% |
+| R1 | Rapid pass-through | 30 | 30% ... 80% of inflow gone within 24 h (gone within 72 h earns 70% of the credit) |
+| R3 | Funds from reported fraud | 25 | taint 5% ... 30% |
+| R8 | Fed by pass-through accounts | 15 | 30% ... 80% of inflow from accounts that forward fast (payroll senders excluded) |
 | R2 | Low retention | 10 | sends out 70% ... 95% of inflow |
 | R4 | New account | 10 | 180 ... 30 days old |
 | R5 | Cross-bank spread | 10 | large transfers with 1 ... 4 banks |
-| R6 | Cash exit | 10 | 30% ... 80% of outflow as cash |
+| R6 | Cash or crypto exit | 10 | 30% ... 80% of outflow as ATM cash or crypto |
 | R7 | Large incoming payments | 5 | average Rs 3,000 ... 15,000 |
+
+The points add up to 115 and the total is capped at 100.
 
 | Code | Reduction | Effect | Fires when |
 |---|---|---|---|
-| M1 | Retail hub | up to -60% | many distinct payers (30 ... 120) and small average payment |
-| M2 | Disbursement | up to -60% | at most 2 funding sources paying 10 ... 40+ recipients |
+| M0 | Low activity floor | up to -80% | total inflow under Rs 5,000 (full cut at Rs 1,000) |
+| M1 | Retail hub | up to -60% | many distinct payers (30 ... 120) and small average payment (Rs 5,000 ... 2,000) |
+| M2 | Disbursement (payroll) | up to -60% | 5 ... 2 funding sources paying Rs 5,000+ to 10 ... 40 recipients |
+| M3 | Salary-funded | up to -60% | 50% ... 90% of inflow is salary |
+
+**Data assumption behind M3:** the bank can recognise salary credits (from a corporate
+sender or the narration). The simulator encodes this in the sender id
+(`EXT_EMPLOYER_`), so the detector reads a field the generator wrote. We report what M3
+is worth in section 7 (row `scorecard_no_M3`). Payroll accounts (M2) are recognised from
+behaviour only.
 
 Flag at score >= 50 (medium), >= 70 is high. The threshold is adjustable in the dashboard.
+All ramp values were tuned on `standard` seeds 1-5 only, **before** the generator was
+made harder (section 7); the scorecard was not retuned afterwards.
 
 **Why rules and not machine learning?** A bank has to tell an investigator and a
-regulator *why* an account was flagged. Every alert here lists its reasons in plain
-words. ML is a possible later comparison (section 10), not the core.
+regulator *why* an account was flagged, and a scorecard needs no labelled fraud data.
+Every alert here lists its reasons in plain words. We still compare against ML (section 7).
 
 **Rings:** flagged accounts that send money to each other are grouped into one cluster
-(connected components of the graph of flagged accounts).
+(connected components of the graph of flagged accounts). One unflagged "bridge" account
+between two flagged accounts is allowed and listed as a bridge candidate, so one missed
+mule does not split a ring.
 
 ## 7. How we evaluate, and current results
 
-- **Naive baseline:** flag the busiest accounts, with the *same number of alerts* as our
-  model, so the comparison is fair.
-- **Several seeds:** results averaged over 5 different random worlds, not one lucky run.
-- **Held-out scenario:** `hard` is never used for tuning.
+- **Baselines, same number of alerts as the scorecard:** (1) flag the busiest accounts,
+  (2) a single pass-through rule, (3) logistic regression, (4) gradient boosting. The two
+  ML models are trained on `standard` seeds 1-5 with labels.
+- **Seeds:** reported on seeds 101-105 (never used for tuning or training), threshold 50.
+  Every cell is mean ± std over the 5 seeds.
+- **Held-out scenarios:** `hard` and `shifted` are never used for tuning.
 - **Error analysis:** we list who was missed and why.
+- **Ring caught** = at least half of its member accounts flagged.
 
-| | Precision | Recall | F1 | Rings caught |
-|---|---|---|---|---|
-| Ours, standard (5 seeds) | 0.99 | 0.81 | 0.89 | 86% |
-| Baseline, standard | 0.05 | 0.04 | 0.04 | - |
-| Ours, hard (5 seeds) | 0.99 | 0.38 | 0.54 | 41% |
-| Baseline, hard | 0.00 | 0.00 | 0.00 | - |
+**History, stated honestly.** Our first benchmark (`docs/results/v1_original_worlds/`)
+gave precision 1.000 with zero false alarms in all three scenarios. That showed the
+synthetic data was too easy. We then made the generator harder (the honest look-alikes in
+section 4, plus mules with salaries and mules that hold part of the money longer). We did
+**not** retune the scorecard. This change was made *after* seeing held-out results, so
+`hard` and `shifted` are no longer clean held-out tests; we disclose this. All numbers
+below come from the harder worlds (`docs/results/v2_harder_worlds/`).
 
-On the standard scenario (seed 42) the baseline's false alarms are 60 merchants and 11
-payroll accounts; ours has none at threshold 50.
+Precision / recall, mean ± std over seeds 101-105:
+
+| Scenario | Method | Precision | Recall | PR-AUC | Rings caught |
+|---|---|---|---|---|---|
+| standard | Scorecard | 0.95 ± 0.03 | 0.87 ± 0.03 | 0.96 ± 0.02 | 0.91 ± 0.03 |
+| standard | Scorecard without M3 | 0.89 ± 0.03 | 0.87 ± 0.03 | 0.92 ± 0.03 | 0.91 ± 0.03 |
+| standard | Busiest accounts | 0.02 ± 0.05 | 0.02 ± 0.05 | 0.06 ± 0.02 | 0.01 ± 0.03 |
+| standard | Pass-through rule | 0.49 ± 0.02 | 0.44 ± 0.02 | 0.28 ± 0.02 | 0.56 ± 0.03 |
+| standard | Logistic regression | 1.00 ± 0.01 | 0.91 ± 0.02 | 0.99 ± 0.02 | 0.94 ± 0.06 |
+| standard | Gradient boosting | 1.00 ± 0.00 | 0.91 ± 0.02 | 1.00 ± 0.01 | 0.93 ± 0.05 |
+| hard | Scorecard | 0.95 ± 0.02 | 0.77 ± 0.02 | 0.90 ± 0.02 | 0.90 ± 0.10 |
+| hard | Scorecard without M3 | 0.88 ± 0.03 | 0.77 ± 0.02 | 0.85 ± 0.01 | 0.90 ± 0.10 |
+| hard | Busiest accounts | 0.00 ± 0.01 | 0.00 ± 0.00 | 0.07 ± 0.01 | 0.00 ± 0.00 |
+| hard | Pass-through rule | 0.24 ± 0.03 | 0.19 ± 0.02 | 0.15 ± 0.02 | 0.23 ± 0.06 |
+| hard | Logistic regression | 1.00 ± 0.00 | 0.81 ± 0.04 | 0.98 ± 0.02 | 0.90 ± 0.06 |
+| hard | Gradient boosting | 1.00 ± 0.00 | 0.81 ± 0.04 | 0.99 ± 0.01 | 0.89 ± 0.06 |
+| shifted | Scorecard | 0.96 ± 0.02 | 0.89 ± 0.03 | 0.96 ± 0.01 | 0.97 ± 0.04 |
+| shifted | Scorecard without M3 | 0.91 ± 0.02 | 0.89 ± 0.03 | 0.94 ± 0.01 | 0.97 ± 0.04 |
+| shifted | Busiest accounts | 0.12 ± 0.05 | 0.11 ± 0.05 | 0.11 ± 0.03 | 0.01 ± 0.03 |
+| shifted | Pass-through rule | 0.55 ± 0.04 | 0.51 ± 0.05 | 0.36 ± 0.03 | 0.64 ± 0.10 |
+| shifted | Logistic regression | 1.00 ± 0.00 | 0.93 ± 0.04 | 1.00 ± 0.01 | 0.97 ± 0.04 |
+| shifted | Gradient boosting | 1.00 ± 0.00 | 0.93 ± 0.04 | 1.00 ± 0.00 | 0.97 ± 0.04 |
+
+(The scorecard alert count differs from the baselines only in the no-M3 row, which flags
+more accounts.)
 
 **What to say about these numbers:**
-- The gap to the baseline is the proof that the problem is not trivial.
-- Precision near 1.00 holds only at threshold 50. At 40 it is 0.87 with recall 0.93.
-  Show the trade-off chart; do not present 1.00 alone.
-- Recall falls to 0.38 on `hard`. The missed mules are mostly in slow rings that hold
-  money longer than 24 h, which our main signal does not see.
+- The scorecard is explainable and needs no labelled fraud data. On this synthetic data
+  the trained ML baselines are more accurate (for example on `standard`: recall 0.91 ± 0.02
+  for both ML models against 0.87 ± 0.03 for the scorecard; precision 1.00 against 0.95).
+  They are flattered, because they are trained on labelled worlds from the same simulator.
+- The scorecard beats the simple baselines by a wide margin (`standard` precision
+  0.95 ± 0.03 against 0.02 ± 0.05 for busiest accounts and 0.49 ± 0.02 for the
+  pass-through rule).
+- **Cost of the salary assumption:** without M3, precision on `standard` falls from
+  0.95 ± 0.03 to 0.89 ± 0.03 with the same recall.
+- **Which signals matter (`standard`, ablation):** removing R1 drops recall from 0.87 to
+  0.58, removing R3 drops it to 0.68; removing M0, M1 or M2 changes no alerts here.
+- **Why recall drops on `hard` (0.77 ± 0.02):** we tested the idea "slow rings explain
+  it" and it is **not supported**. Changing one hard setting at a time
+  (`hard_decomposition.csv`, `standard` recall 0.87 ± 0.03), only three rows differ by
+  more than seed noise: `only ring_kinds` 0.81 ± 0.04, `only report_rate` 0.81 ± 0.03 and
+  `all hard factors` 0.77 ± 0.02. The other single-factor rows are within noise
+  (changing any setting re-draws the random world). The weakest kinds of mule are
+  camouflaged and rented ones (those with ordinary salaried history): recall 0.55 and 0.60
+  on `standard`, 0.67 and 0.72 under all hard factors. In that last row small-amount
+  rings are lower still (recall 0.48).
+- **The 35% reporting rate is a pure assumption.** `standard` recall at reporting rates of
+  10%, 20%, 35%, 50% and 60%: 0.76, 0.81, 0.87, 0.91, 0.92 (precision stays 0.95 to 0.96).
+  Reports help, but the detector still works with few.
 
 **The honest weakness:** we wrote both the data and the rules, so they reflect each
-other. The baseline, the seeds, the hard scenario and the error analysis are how we show
-we did not just grade our own homework.
+other, and we changed the generator after seeing results. The baselines, the seeds, the
+held-out scenarios, the ablation and the error analysis are how we show we did not just
+grade our own homework, but none of it replaces real labelled data.
 
 ## 8. The dashboard (`app.py`)
 
 | Part | Purpose |
 |---|---|
-| Sidebar | Scenario, seed, threshold slider, "reveal ground truth" toggle |
+| Sidebar | Scenario (standard, hard, shifted), seed, threshold slider, "reveal ground truth" toggle, optional ML baselines |
 | Network tab | Interactive graph of flagged accounts and their money flows |
 | Alerts tab | Alert queue; per account: points per signal, reason codes, transactions |
-| Rings tab | Each suspected ring with money moved, cash withdrawn, banks involved |
-| Evaluation tab | Ours vs baseline, threshold trade-off, score distributions, missed mules |
-| Data tab | All assumptions, account counts, CSV download |
+| Rings tab | Each suspected ring with money moved, amount exited, banks involved, bridge candidates |
+| Evaluation tab | Ours vs baselines, threshold trade-off, score distributions, missed mules (one seed at a time; the 5-seed numbers are in section 7) |
+| Data tab | Channel shares, accounts, transactions, the scorecard table, CSV download |
 
 A SIMULATION banner is always visible (required by the rules).
 
 ## 9. Where we are
 
 **Done and tested**
-- [x] Synthetic data generator with look-alikes and hard cases
-- [x] Features, scoring with reason codes, ring clustering
-- [x] Evaluation with baseline, seeds, held-out scenario, threshold sweep
-- [x] 11 automated tests passing
-- [x] Dashboard, checked in the browser on both scenarios
+- [x] Synthetic data generator with look-alikes and hard cases (made harder after the first benchmark)
+- [x] Features (three time windows, time-ordered taint), scoring with reason codes, ring clustering
+- [x] Evaluation with four baselines, seeds 101-105, two held-out scenarios, ablation, reporting-rate sweep, hard-factor decomposition
+- [x] 202 automated tests passing (Python 3.12)
+- [x] Benchmark and analysis (`docs/results/v2_harder_worlds/`)
+- [x] Dashboard (`app.py`)
+- [x] README with the regenerated numbers
 
-**Left to do, in this order** (submission closes 10:00 AM IST, 20 December)
+**Left to do** (submission closes 10:00 AM IST, 20 December 2026)
 
-| # | Task | Time | How |
-|---|---|---|---|
-| 1 | Decide the name; update dashboard title and README | 10 min | Change display text only; keep the Python package name |
-| 2 | Git + GitHub repo | 15 min | `git init`, first commit, push; `.venv`, `data/`, `outputs/` are already ignored |
-| 3 | Deploy | 30 min | Streamlit Community Cloud: connect the repo, main file `app.py`; test the public link |
-| 4 | You learn the system | 1-2 h | Read sections 4-7, run the commands in section 12, open the code beside this file |
-| 5 | PPT, 7 slides | 2 h | Outline in section 11 |
-| 6 | Demo recording | 30 min | Script in section 11; a backup if the live link fails |
-| 7 | Submit | 15 min | Form from the WhatsApp channel; include problem ID FIN06; aim for 2+ hours before the deadline |
-| 8 | Sleep | 4+ h | A rested presenter scores better than one extra feature |
+| # | Task | How |
+|---|---|---|
+| 1 | Deploy (not done, needs the students) | Streamlit Community Cloud: connect the repo, main file `app.py` |
+| 2 | Open the public link before judging | Test it on a second device; a broken deployment found late is the biggest risk |
+| 3 | Record a backup demo | Script in section 11; a backup if the live link fails |
+| 4 | Slides | 7 slides, outline in section 11 |
+| 5 | Submit | Form from the WhatsApp channel; include problem ID FIN06; aim for 2+ hours before the deadline |
 
-Steps 1 to 3 come first because a broken deployment found late is the biggest risk.
+Also: learn the system (read sections 4-7, run the commands in section 12) and sleep; a
+rested presenter scores better than one extra feature.
 
-## 10. Optional improvements (only after step 7 is safe)
+## 10. Optional improvements (only after the submission is safe)
+
+Already done: the 72-hour window, the ML comparison (trained on seeds 1-5, tested on
+101-105) and time-ordered taint.
 
 | Priority | Idea | Why | Risk |
 |---|---|---|---|
-| 1 | Add a 72-hour pass-through signal beside the 24-hour one | Targets the slow rings we miss | Then `hard` is no longer fully held-out; say so if we do it |
-| 2 | Compare against a small ML model (e.g. gradient boosting on the same features) | Answers "why not ML?" with data | Must train and test on different seeds to avoid leakage |
-| 3 | Respect transaction order in taint | More correct tracing | More code, small visible gain |
+| 1 | Make camouflaged and rented mules (ordinary salaried history) easier to catch | They are the weakest kinds in section 7 | Any retuning must use `standard` only, and `hard` is no longer fully held-out |
+| 2 | Replace the salary assumption in M3 with something inferred from behaviour (regular credit of similar size from one source) | Removes a field the generator wrote | Needs testing; M3 is worth the precision shown in section 7 |
+| 3 | Test on real labelled data | The only real validation | Needs a partner bank |
 | 4 | UI polish | Presentation marks | Low |
 
-If none of these get done, they go on slide 7 ("If we had more time") as they are.
+These go on slide 7 ("If we had more time") as they are.
 
 ## 11. Presentation
 
@@ -224,25 +304,34 @@ If none of these get done, they go on slide 7 ("If we had more time") as they ar
 2. **Solution:** score how money moves through an account; explain every alert; find rings.
 3. **Target users:** fraud analysts at banks and payment operators.
 4. **Technical approach:** the pipeline in section 3, FIFO dwell, taint, the scoring table.
-5. **Market and business potential:** fewer false alarms means less analyst time; do not
-   quote fraud-loss figures unless you have checked them against an official source.
+5. **Market and business potential:** fewer false alarms means less analyst time. **No
+   external statistic is verified**: a second attempt to open the primary sources (FCA,
+   BIS, PIB, RBIH, SWIFT, Streamlit docs) also failed from the build environment. Check
+   the source before putting any figure on a slide. Do not quote: MuleHunter.AI accuracy
+   (85, 90 or 95%) or bank counts, "95-98% false positives", "8.5 lakh mule accounts per
+   CBI", "28 lakh complaints in 2025", any statement that 35% of fraud is reported (it is
+   our assumption), or any claim that the prototype is privacy-preserving.
 6. **Scalability and future scope:** features are per-account aggregations that can run
    incrementally; real deployment needs privacy-preserving sharing between banks.
 7. **If we had more time:** section 10, plus testing on real labelled data.
 
 **Demo script (about 3 minutes):**
-1. Network tab: "13 suspected rings across 5 banks."
+1. Network tab: read the number of suspected rings shown for the chosen seed (do not
+   quote a count from memory).
 2. Alerts tab: open a top alert, read its reason codes aloud.
-3. Evaluation tab: baseline flags 60 shops, ours flags none.
+3. Evaluation tab (reveal ground truth): the simple baselines miss almost everything at
+   the same alert count; say that the trained ML models are more accurate but need labels.
 4. Move the threshold slider: show the trade-off live.
-5. Switch to `hard`: "Recall drops to about 35%. Slow rings beat our 24-hour signal.
-   That is our next step."
+5. Switch to `hard`: "Recall drops from 0.87 to 0.77. We tested whether slow rings explain
+   it; they do not. Camouflaged and rented mules are our weakest case."
 
 **Likely judge questions:**
 - *Is the data real?* No, synthetic by rule; parameters are stated assumptions.
-- *Did you tune on your own data?* Rules were designed on `standard`; `hard` was held out
-  and we report the drop.
-- *Why not ML?* Explainability first; ML is a planned comparison.
+- *Did you tune on your own data?* Scorecard values were tuned on `standard` seeds 1-5.
+  We then made the generator harder after seeing held-out results (disclosed in section
+  7), and did not retune.
+- *Why not ML?* The scorecard is explainable and needs no labels. The ML models are more
+  accurate here, but are trained on labelled worlds from the same simulator.
 - *Would it work on real data?* The features carry over; the thresholds would need
   re-tuning on labelled cases, and we have not tested that.
 - *Privacy across banks?* The prototype assumes a shared view; a real system would share
@@ -259,19 +348,28 @@ If none of these get done, they go on slide 7 ("If we had more time") as they ar
 
 | File | Contents |
 |---|---|
-| `muleguard/config.py` | All simulation assumptions and the two scenarios |
+| `muleguard/config.py` | All simulation assumptions and the three scenarios |
 | `muleguard/generator.py` | The synthetic world |
 | `muleguard/features.py` | FIFO dwell, taint and the other features |
 | `muleguard/scoring.py` | Signals, reductions, reason codes |
-| `muleguard/evaluate.py` | Metrics, baseline, ring clustering |
+| `muleguard/evaluate.py` | Metrics, baselines, ring clustering, benchmark, ablation |
 | `muleguard/pipeline.py`, `__main__.py`, `storage.py` | Glue, command line, CSV files |
 | `dashboard/graph.py`, `app.py` | Network drawing and the dashboard |
-| `tests/test_muleguard.py` | 11 tests |
+| `tests/` | 202 tests |
+| `docs/results/v1_original_worlds/`, `docs/results/v2_harder_worlds/` | First (too easy) and current benchmark outputs |
 
 ## 13. Limits to state openly
 
 - Synthetic data only; nothing here is validated on real transactions.
-- Slow rings evade the 24-hour signal.
-- Taint ignores transaction order.
+- The first benchmark was too easy (precision 1.000, no false alarms); we made the
+  generator harder afterwards, after seeing held-out results, and did not retune.
+- Camouflaged and rented mules (ordinary salaried history) are the weakest kinds; the
+  recall drop on `hard` is not explained by slow rings alone.
+- The trained ML baselines are more accurate on this data and are flattered by training
+  on the same simulator.
+- M3 relies on the assumption that the bank can recognise salary credits.
+- The 35% reporting rate is a pure assumption.
+- No external statistic is verified.
+- Taint is pro-rata, so it is an indicator, not a forensic trace.
 - The data and the rules share an author; the safeguards are in section 7.
 - This is a simulation for learning, not financial or legal advice.
