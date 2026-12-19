@@ -8,3 +8,4 @@ outputs/
 .DS_Store
 muleguard-handover.zip
 research_notes/
+.coverage
