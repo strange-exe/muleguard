@@ -1,8 +1,12 @@
 # MuleGuard: cross-bank money-mule detection (HACKDAY 2.0, FIN06)
 
-An explainable scorecard that scores every bank account for money-mule risk, gives the
-reasons behind each score, groups flagged accounts into suspected rings, and measures
-itself against baselines.
+[![tests](https://github.com/strange-exe/muleguard/actions/workflows/tests.yml/badge.svg)](https://github.com/strange-exe/muleguard/actions/workflows/tests.yml)
+
+Stolen money is moved through chains of "mule" accounts at different banks, and each bank
+sees only its own hop. MuleGuard scores every account for money-mule risk from its
+transactions alone, gives the reasons behind each score in plain words, groups flagged
+accounts into suspected rings, and measures itself against simpler and stronger methods.
+It needs no labelled fraud cases.
 
 > **Everything here runs on synthetic data.** Every simulation parameter in
 > `muleguard/config.py` is a design assumption, not a real-world statistic. The numbers
@@ -19,44 +23,71 @@ take a minute to wake if nobody has opened it recently).
 order money moved. Blue dashed lines include a payment the sender reported as fraud; green
 lines leave as cash. The summary and the picture are built from transactions and scores only.*
 
+## At a glance
+
+Mean over 20 simulated worlds the detector was not tuned on, with every method allowed
+the same number of alerts. Full tables and caveats are under [Results](#results).
+
+| Scenario | Method | Needs labelled fraud | Precision | Recall | Rings caught |
+|---|---|---|---|---|---|
+| standard | **MuleGuard scorecard** | No | 0.953 | 0.925 | 97% |
+| | Single pass-through rule | No | 0.466 | 0.452 | 55% |
+| | Gradient boosting | Yes | 0.991 | 0.962 | 98% |
+| hard | **MuleGuard scorecard** | No | 0.929 | 0.794 | 86% |
+| | Single pass-through rule | No | 0.220 | 0.188 | 23% |
+| | Gradient boosting | Yes | 0.988 | 0.844 | 92% |
+
+What we claim: the scorecard is explainable, needs no labelled fraud data and is far ahead
+of a simple rule. What we do not claim: that it beats trained models. They are a few
+points more accurate here, on data from the simulator they were trained on. Nothing has
+been run on real bank data; see [Honest limitations](#honest-limitations).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [What you can do with it](#what-you-can-do-with-it)
+- [How it works](#how-it-works)
+- [Evaluation design](#evaluation-design)
+- [Results](#results)
+- [Honest limitations](#honest-limitations)
+- [Repository layout](#repository-layout)
+
 ## Quick start
 
 Python 3.12 is the deployment target; the full test suite also passes on Python 3.13.
 
-```bash
-python3.12 -m venv .venv
-```
+Set up:
 
 ```bash
+python3.12 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 ```
 
-```bash
-.venv/bin/ruff check .
-```
-
-```bash
-.venv/bin/mypy
-```
-
-```bash
-.venv/bin/pytest
-```
+Open the dashboard (it prints a local address to open in a browser):
 
 ```bash
 .venv/bin/streamlit run app.py
 ```
 
+Run the detector from the command line:
+
 ```bash
+# one simulated world: generate, score, group into rings, print the results
 .venv/bin/python -m muleguard run --scenario standard --seed 42
-```
 
-```bash
+# every method on 5 unseen worlds per scenario (the Results tables)
 .venv/bin/python -m muleguard benchmark --seeds 5 --out outputs
+
+# ablation, reporting-rate and hard-scenario breakdown tables
+.venv/bin/python -m muleguard analyze --seeds 5 --out outputs
 ```
 
+Check the code the way the automated run does (lint, types, 255 tests):
+
 ```bash
-.venv/bin/python -m muleguard analyze --seeds 5 --out outputs
+.venv/bin/ruff check .
+.venv/bin/mypy
+.venv/bin/pytest
 ```
 
 On Windows use `py -3.12 -m venv .venv` and `.\.venv\Scripts\python.exe`.
@@ -297,16 +328,16 @@ The ring mix and the reporting rate are the two effects clearly larger than the
 seed-to-seed spread. The salaried-mule share is borderline, and the remaining
 single-setting variants (look-alike shares, slow hops, new-account share, disputes) move
 recall by between -0.016 and +0.003, which is noise: changing any setting re-draws the
-random world. The original plan's hypothesis that slow rings explain the drop is **not
+random world. Our early hypothesis that slow rings explain the drop is **not
 supported**: slow rings are caught at 1.00 recall on `standard`. The weakest kinds are
 small rings under all `hard` settings (0.45), then camouflaged and rented mules (0.80 and
 0.88 on `standard`, up from 0.55 and 0.60 before the v3 change).
 
 ## Honest limitations
 
-- **We wrote both the data and the rules, so they reflect each other.** Baselines, five
-  unseen seeds, two scenarios not used for tuning, ablations and the error analysis above are how we
-  address that; they do not remove it.
+- **We wrote both the data and the rules, so they reflect each other.** Baselines, unseen
+  seeds, two scenarios not used for tuning, ablations and the error analysis above are how
+  we address that; they do not remove it.
 - **The data was made harder after the first benchmark.** The first run
   (`docs/results/v1_original_worlds/`) gave precision 1.000 with zero false alarms in
   all three scenarios, because every honest account that forwarded money quickly was
