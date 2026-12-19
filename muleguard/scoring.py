@@ -243,7 +243,8 @@ def score_accounts(features: pd.DataFrame, disabled: set[str] | None = None) -> 
                                                   f.iterrows()):
         active = sorted(((c, v) for c, v in prow.items() if v >= REASON_MIN_POINTS),
                         key=lambda cv: -cv[1])
-        cuts = [(c, v) for c, v in rrow.items() if v < 0.999]
+        # A reduction is only a reason when there were points for it to reduce.
+        cuts = [(c, v) for c, v in rrow.items() if v < 0.999] if active else []
         codes_col.append(";".join([c for c, _ in active] + [c for c, _ in cuts]))
         parts = [_signal_text(c, frow) for c, _ in active]
         parts += [_reduction_text(c, frow, v) for c, v in cuts]
