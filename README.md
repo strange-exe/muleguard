@@ -13,10 +13,11 @@ Who it is for: a fraud analyst reviewing alerts at a bank or payments operator.
 **Live demo:** https://muleguard-exe.streamlit.app/ (Streamlit Community Cloud; it may
 take a minute to wake if nobody has opened it recently).
 
-![Dashboard network view: about fifteen clusters of flagged accounts, red diamonds for high risk and amber squares for medium risk, joined by arrows to grey crosses that mark cash or crypto exits.](docs/images/network.png)
+![Dashboard view of one suspected ring: a plain-language summary of the money in, passed along and out, above a left-to-right diagram in which grey circles pay into red diamond and amber square accounts, which pass money on to crosses marking cash withdrawals.](docs/images/network.png)
 
-*Network view for one simulated month (`standard`, seed 42). Each cluster is one suspected
-ring; dark triangles are unflagged go-between accounts marked for review.*
+*One suspected ring from a simulated month (`standard`, seed 42), drawn left to right in the
+order money moved. Blue dashed lines include a payment the sender reported as fraud; green
+lines leave as cash. The summary and the picture are built from transactions and scores only.*
 
 ## Quick start
 
@@ -286,7 +287,7 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 | `muleguard/scoring.py` | Scorecard and plain-English reasons |
 | `muleguard/evaluate.py` | Ring finding, metrics, baselines, experiments |
 | `muleguard/pipeline.py`, `__main__.py` | One-call pipeline and command line |
-| `app.py`, `dashboard/graph.py` | Streamlit dashboard |
+| `app.py`, `dashboard/graph.py`, `dashboard/story.py` | Streamlit dashboard: charts, and the plain-language ring summary |
 | `tests/` | Automated tests, run with lint on every push (`.github/workflows/tests.yml`) |
 | `docs/results/` | Benchmark output for all three stages (v1, v2, v3); the `.txt` files are the saved console output of the two commands above |
 
