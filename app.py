@@ -181,9 +181,21 @@ with tab_alerts:
         alerts = (flagged.sort_values("score", ascending=False)
                   .join(bank_of)[["bank", "score", "band", "reason_codes", "reasons"]]
                   .rename_axis("account").reset_index())
-        st.dataframe(alerts, width="stretch", hide_index=True, height=300,
-                     column_config={"score": st.column_config.NumberColumn(format="%.1f"),
-                                    "reasons": st.column_config.TextColumn(width="large")})
+        shown = alerts.assign(main_reason=alerts["reasons"].str.split("; ").str[0])
+        st.caption("Highest score first. Pick an account below to see where its points came from.")
+        st.dataframe(
+            shown[["account", "bank", "score", "band", "main_reason", "reason_codes"]],
+            width="stretch", hide_index=True, height=320,
+            column_config={
+                "account": "Account", "bank": "Bank", "band": "Risk band",
+                "score": st.column_config.ProgressColumn(
+                    "Score", format="%.0f", min_value=0, max_value=100,
+                    help="0 to 100. Flagged at or above the threshold in the sidebar."),
+                "main_reason": st.column_config.TextColumn("Main reason", width="large"),
+                "reason_codes": st.column_config.TextColumn(
+                    "Signals", help="Codes of every signal that added points, strongest first. "
+                                    "The Data tab lists what each code means."),
+            })
         acct = st.selectbox("Inspect an account", list(alerts["account"]), key="alert_pick")
         row = scored.loc[acct]
         left, right = st.columns([3, 2])
@@ -216,9 +228,17 @@ with tab_alerts:
         mine["direction"] = mine["src"].map(lambda s: "out" if s == acct else "in")
         mine["counterparty"] = mine.apply(lambda r: r["dst"] if r["src"] == acct else r["src"], axis=1)
         st.markdown("**Most recent transactions (up to 25)**")
-        st.dataframe(mine.sort_values("timestamp", ascending=False)
-                     [["timestamp", "direction", "counterparty", "amount", "channel", "reported"]],
-                     width="stretch", hide_index=True)
+        mine = mine.sort_values("timestamp", ascending=False)
+        mine["amount"] = mine["amount"].map(rs)
+        st.dataframe(mine[["timestamp", "direction", "counterparty", "amount", "channel", "reported"]],
+                     width="stretch", hide_index=True,
+                     column_config={
+                         "timestamp": st.column_config.DatetimeColumn("When", format="D MMM, HH:mm"),
+                         "direction": "Direction", "counterparty": "Counterparty",
+                         "amount": "Amount", "channel": "Channel",
+                         "reported": st.column_config.CheckboxColumn(
+                             "Reported", help="A victim reported this payment as fraud."),
+                     })
 
 # --------------------------------------------------------------------------- #
 # Rings
@@ -233,7 +253,21 @@ with tab_rings:
         rsum = ring_summary.copy()
         rsum["money_moved"] = rsum["money_moved"].map(rs)
         rsum["exit_amount"] = rsum["exit_amount"].map(rs)
-        st.dataframe(rsum, width="stretch", hide_index=True)
+        rsum["bank_list"] = rsum["bank_list"].str.replace("BANK_", "")
+        st.dataframe(
+            rsum.drop(columns=["banks"]), width="stretch", hide_index=True,
+            column_config={
+                "cluster_id": "Ring", "n_accounts": "Flagged accounts",
+                "n_bridges": st.column_config.NumberColumn(
+                    "Bridge candidates", help="Unflagged go-between accounts, listed for review."),
+                "bank_list": "Banks involved",
+                "money_moved": st.column_config.TextColumn(
+                    "Moved inside the ring", help="Rupees transferred between ring members."),
+                "exit_amount": st.column_config.TextColumn(
+                    "Left as cash or crypto", help="ATM withdrawals and crypto purchases by members."),
+                "first_seen": st.column_config.DatetimeColumn("First activity", format="D MMM"),
+                "last_seen": st.column_config.DatetimeColumn("Last activity", format="D MMM"),
+            })
         rid = st.selectbox("Ring", [int(c) for c in ring_summary["cluster_id"]], key="ring_pick",
                            format_func=lambda c: f"Ring {c} ({sizes.get(c, '?')} flagged accounts)")
         mem = members[members["cluster_id"] == rid].copy()
@@ -242,10 +276,21 @@ with tab_rings:
         mem["status"] = mem["is_bridge"].map({True: "bridge candidate: review", False: "flagged"})
         if reveal:
             lab = evaluation_view(scenario, seed, threshold, False)["labels"].set_index("account_id")
-            mem["true_mule (ground truth)"] = mem["account_id"].map(lab["is_mule"])
+            mem["True mule (ground truth)"] = mem["account_id"].map(lab["is_mule"])
+        ring_net = graph.build_network(scored, world.transactions, world.accounts, members,
+                                       threshold, int(rid))
+        st.plotly_chart(ring_net.fig, width="stretch", key="ring_fig")
+        st.caption("This ring with its largest unflagged counterparties. Arrows show the "
+                   "direction money moved; the same view is under Network, Focus.")
         st.dataframe(mem.drop(columns=["is_bridge", "cluster_id"]).sort_values(
             ["status", "score"], ascending=[False, False]),
-            width="stretch", hide_index=True)
+            width="stretch", hide_index=True,
+            column_config={
+                "account_id": "Account", "band": "Risk band", "bank": "Bank", "status": "Status",
+                "score": st.column_config.ProgressColumn("Score", format="%.0f",
+                                                         min_value=0, max_value=100),
+                "reason_codes": "Signals",
+            })
 
 # --------------------------------------------------------------------------- #
 # Evaluation (ground truth only)
@@ -322,8 +367,20 @@ with tab_eval:
             cols = [c for c in ["score", "role", "ring_kind", "ring_id", "reason_codes",
                                 "quick_out_share_24h", "quick_out_share_72h", "pass_through", "taint",
                                 "account_age_days", "exit_share"] if c in missed.columns]
+            st.caption("True mules that scored below the threshold, with the values the "
+                       "scorecard saw.")
             st.dataframe(missed[cols].rename_axis("account").reset_index().round(2),
-                         width="stretch", hide_index=True)
+                         width="stretch", hide_index=True,
+                         column_config={
+                             "account": "Account", "score": "Score", "role": "True role",
+                             "ring_kind": "Ring kind (truth)", "ring_id": "True ring",
+                             "reason_codes": "Signals",
+                             "quick_out_share_24h": "Out within 24 h",
+                             "quick_out_share_72h": "Out within 72 h",
+                             "pass_through": "Sent on / received",
+                             "taint": "Linked to reports", "account_age_days": "Account age (days)",
+                             "exit_share": "Cash or crypto share",
+                         })
 
 # --------------------------------------------------------------------------- #
 # Data

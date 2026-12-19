@@ -26,9 +26,9 @@ def _precision_metrics(at: AppTest) -> list:
 
 def _label_columns(at: AppTest) -> list[str]:
     """Columns of any table on the page that would reveal ground truth."""
-    hidden = ("is_mule", "true_mule", "role", "ring_kind", "ring_id", "is_illicit")
+    hidden = ("is_mule", "true_mule", "role", "ring_kind", "ring_id", "is_illicit", "truth")
     return [str(c) for df in at.dataframe for c in df.value.columns
-            if any(h in str(c) for h in hidden)]
+            if any(h in str(c).lower().replace(" ", "_") for h in hidden)]
 
 
 def _all_text(at: AppTest) -> str:
