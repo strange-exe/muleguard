@@ -40,6 +40,8 @@ import pandas as pd
 LARGE_TRANSFER_RS = 5_000.0
 # Windows (hours) for the fast-forward shares.
 FWD_WINDOWS_H = (6, 24, 72)
+# Windows (hours) for the newest-first "quick out" shares.
+QUICK_WINDOWS_H = (24, 72)
 # Window (hours) for `in_burst_share`.
 BURST_WINDOW_H = 48.0
 # Pass-through is clipped so a few huge outflows (opening balance we cannot see)
@@ -59,6 +61,9 @@ BULK_PAYER_MAX_FUNDERS = 2
 # A sender counts as a pass-through account for `in_from_fast_share` when it
 # forwards at least this share within 72 h and pays out at least this share of inflow.
 FAST_SENDER_FWD72 = 0.6
+# The share used for that test is the newest-first one, so a sender that holds an old
+# balance (a rented account) still counts as passing money on.
+FAST_SENDER_SHARE_COL = "quick_out_share_72h"
 FAST_SENDER_PASS = 0.8
 
 FEATURE_COLUMNS = [
@@ -74,6 +79,7 @@ FEATURE_COLUMNS = [
     "in_burst_share", "active_days",
     # Added with the scorecard (appended so earlier columns keep their positions):
     "n_large_out_dests", "salary_in_share", "in_from_fast_share",
+    "quick_out_share_24h", "quick_out_share_72h",
 ]
 
 
@@ -110,8 +116,16 @@ def fifo_matches(
     credit_amounts: np.ndarray,
     debit_times: np.ndarray,
     debit_amounts: np.ndarray,
+    newest_first: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Match each debit to the oldest unspent credits (FIFO queue).
+
+    With `newest_first=True` each debit is matched to the NEWEST unspent credit
+    instead (LIFO). That answers a different question: "when money arrives, how
+    soon does a matching amount leave?". It matters for accounts that already
+    hold a balance (a rented account with months of salary in it): FIFO pairs
+    the outgoing mule money with the old salary and reports a long stay, while
+    newest-first pairs it with the payment that actually triggered it.
 
     Inputs are times in hours and amounts, each pair already in time order.
     A credit is available to a debit if it arrived at or before the debit.
@@ -133,14 +147,14 @@ def fifo_matches(
             next_credit += 1
         need = float(d_amount)
         while need > 1e-9 and queue:
-            head = queue[0]
+            head = queue[-1] if newest_first else queue[0]
             take = min(need, head[1])
             amounts.append(take)
             dwells.append(float(d_time) - head[0])
             head[1] -= take
             need -= take
             if head[1] <= 1e-9:
-                queue.popleft()
+                queue.pop() if newest_first else queue.popleft()
     return np.asarray(amounts, dtype=float), np.asarray(dwells, dtype=float)
 
 
@@ -162,6 +176,7 @@ def _dwell_features(
 ) -> dict[str, np.ndarray]:
     """Run FIFO for every account over its own (time-ordered) transactions."""
     fwd = {w: np.zeros(n_accounts) for w in FWD_WINDOWS_H}
+    quick = {w: np.zeros(n_accounts) for w in QUICK_WINDOWS_H}
     median_dwell = np.full(n_accounts, np.nan)
     burst = np.zeros(n_accounts)
 
@@ -188,9 +203,15 @@ def _dwell_features(
         for w in FWD_WINDOWS_H:
             fwd[w][a] = m_amt[m_dwell <= w].sum()
         median_dwell[a] = weighted_median(m_dwell, m_amt)
+        q_amt, q_dwell = fifo_matches(hours[c_rows], amount[c_rows],
+                                      hours[d_rows], amount[d_rows], newest_first=True)
+        for w in QUICK_WINDOWS_H:
+            quick[w][a] = q_amt[q_dwell <= w].sum()
 
     out = {f"fwd_share_{w}h": np.clip(_safe_div(fwd[w], total_in), 0, 1)
            for w in FWD_WINDOWS_H}
+    for w in QUICK_WINDOWS_H:
+        out[f"quick_out_share_{w}h"] = np.clip(_safe_div(quick[w], total_in), 0, 1)
     out["median_dwell_hours"] = median_dwell
     out["in_burst_share"] = burst
     return out
@@ -404,7 +425,7 @@ def compute_features(
     is_payroll = _payroll_mask(feats["n_in_sources"].to_numpy(), feats["n_large_out_dests"])
     feats["salary_in_share"] = _salary_in_share(tx, ids, total_in, is_payroll)
     feats["in_from_fast_share"] = _in_from_fast_share(
-        tx, ids, total_in, feats["fwd_share_72h"].to_numpy(),
+        tx, ids, total_in, feats[FAST_SENDER_SHARE_COL].to_numpy(),
         feats["pass_through"].to_numpy(), is_payroll)
 
     int_cols = ["n_in", "n_out", "n_in_sources", "n_out_dests",

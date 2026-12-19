@@ -243,3 +243,36 @@ def test_runtime_2000_accounts_100k_transactions():
     print(f"compute_features on 2,000 accounts / 100,000 txns: {elapsed:.2f} s")
     assert len(f) == 2_000
     assert elapsed < 10
+
+
+# --------------------------------------------------------------------------- #
+# Newest-first matching ("quick out" shares)
+# --------------------------------------------------------------------------- #
+def test_newest_first_matches_the_payment_that_just_arrived():
+    # Old balance of 100 at hour 0, new payment of 50 at hour 100, 50 leaves at hour 101.
+    args = (np.array([0.0, 100.0]), np.array([100.0, 50.0]), np.array([101.0]), np.array([50.0]))
+    amt, dwell = fifo_matches(*args)
+    assert amt.tolist() == [50.0] and dwell.tolist() == [101.0]      # FIFO: the old money left
+    amt, dwell = fifo_matches(*args, newest_first=True)
+    assert amt.tolist() == [50.0] and dwell.tolist() == [1.0]        # newest first: the new money left
+
+
+def test_quick_out_share_sees_pass_through_behind_an_old_balance():
+    # A rented account: salary sits in the account, then stranger money passes straight through.
+    acc = make_accounts(["R", "X"])
+    tx = make_txns([
+        (0, "EXT_EMPLOYER_1", "R", 100_000),
+        (200, "EXT_OTHER_1", "R", 50_000),
+        (201, "R", "X", 50_000),
+    ])
+    f = compute_features(acc, tx).loc["R"]
+    assert f["fwd_share_24h"] == pytest.approx(0.0)                 # FIFO pairs it with the salary
+    assert f["quick_out_share_24h"] == pytest.approx(50_000 / 150_000)
+    assert f["quick_out_share_72h"] == pytest.approx(50_000 / 150_000)
+
+
+def test_quick_out_share_equals_fifo_share_without_a_standing_balance():
+    acc = make_accounts(["M", "X"])
+    tx = make_txns([(0, "EXT_OTHER_1", "M", 10_000), (2, "M", "X", 9_000)])
+    f = compute_features(acc, tx).loc["M"]
+    assert f["quick_out_share_24h"] == pytest.approx(f["fwd_share_24h"]) == pytest.approx(0.9)
