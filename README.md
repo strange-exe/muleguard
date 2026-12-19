@@ -155,7 +155,7 @@ seeds. Raw output: `docs/results/v3_revised_scorecard/`.
 ### What the results say
 
 - **The trained models are still more accurate than the scorecard on this data**: about
-  3 to 5 points of precision and 3 to 5 of recall, and a higher PR-AUC (0.99 against 0.93
+  2.5 to 5 points of precision and 2.5 to 5 of recall, and a higher PR-AUC (0.99 against 0.93
   on `hard`). We do not claim otherwise.
 - **That comparison flatters the models.** They are trained on labelled worlds from the
   same simulator they are tested on. A bank has few confirmed mule labels and no
@@ -236,7 +236,7 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 ## Honest limitations
 
 - **We wrote both the data and the rules, so they reflect each other.** Baselines, five
-  unseen seeds, two held-out scenarios, ablations and the error analysis above are how we
+  unseen seeds, two scenarios not used for tuning, ablations and the error analysis above are how we
   address that; they do not remove it.
 - **The data was made harder after the first benchmark.** The first run
   (`docs/results/v1_original_worlds/`) gave precision 1.000 with zero false alarms in
@@ -254,6 +254,17 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 - **Not privacy-preserving.** The prototype assumes one shared view of all banks'
   transactions. A real deployment would need privacy-preserving data sharing, which today
   exists as research pilots.
+- **Ring linking has no minimum amount for a go-between.** An unflagged account that
+  receives from one flagged account and pays another within 72 hours joins them into one
+  ring even if the sums are tiny. We did not see two true rings merged this way in the
+  benchmark worlds, but nothing prevents it. Adding a minimum amount changes the ring
+  grouping in about a third of the worlds we checked, so we left it for after the
+  deadline, where it can be chosen on `standard` seeds 1-5.
+- **Payments with the same timestamp are ordered slightly differently in two features.**
+  The holding-time features let a debit use any credit stamped at or before it; the
+  taint feature follows transaction order. About 1.6% of timestamps are shared, so the
+  effect on any one account is small, and it is not fixed here because fixing it would
+  change the features after the results were recorded.
 - **Thirty days, about 2,000 accounts.** Recent inflow has not had the full window to
   leave, so forwarding shares are slightly understated near the end of the data.
 - **No external statistic in this repository is verified at its primary source.** The
@@ -271,8 +282,8 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 | `muleguard/evaluate.py` | Ring finding, metrics, baselines, experiments |
 | `muleguard/pipeline.py`, `__main__.py` | One-call pipeline and command line |
 | `app.py`, `dashboard/graph.py` | Streamlit dashboard |
-| `tests/` | 207 tests |
-| `docs/results/` | Benchmark output for all three stages (v1, v2, v3) |
+| `tests/` | Automated tests, run with lint on every push (`.github/workflows/tests.yml`) |
+| `docs/results/` | Benchmark output for all three stages (v1, v2, v3); the `.txt` files are the saved console output of the two commands above |
 
 ## Team
 

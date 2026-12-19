@@ -1,6 +1,6 @@
 # Project plan: cross-bank mule network detection (HACKDAY 2.0, FIN06)
 
-Working name in the code: **MuleGuard**. The repo/display name is still to be decided.
+Name: **MuleGuard**. Repository: `strange-exe/muleguard`. Live demo: https://muleguard-exe.streamlit.app/
 
 This file explains what we are building, why each part exists, how it works, what is
 finished and what is left. Read sections 1 to 6 until you can explain them without
@@ -301,21 +301,22 @@ A SIMULATION banner is always visible (required by the rules).
 **Done and tested**
 - [x] Synthetic data generator with look-alikes and hard cases (made harder after the first benchmark)
 - [x] Features (three time windows, newest-first quick-out shares, time-ordered taint), scoring with reason codes, ring clustering
-- [x] Evaluation with four baselines, seeds 101-105, two held-out scenarios, ablation, reporting-rate sweep, hard-factor decomposition
-- [x] 207 automated tests passing (Python 3.12 and 3.13)
+- [x] Evaluation with four baselines, seeds 101-105, two scenarios not used for tuning, ablation, reporting-rate sweep, hard-factor decomposition
+- [x] Automated tests passing (Python 3.12 and 3.13)
 - [x] Benchmark and analysis (`docs/results/v3_revised_scorecard/`; v2 kept as the "before this change" stage)
 - [x] Dashboard (`app.py`)
 - [x] README with the regenerated numbers
+- [x] Deployed on Streamlit Community Cloud and tested in a browser
+- [x] Lint and tests run on every push (GitHub Actions, Python 3.12 and 3.13)
 
 **Left to do** (submission closes 10:00 AM IST, 20 December 2026)
 
 | # | Task | How |
 |---|---|---|
-| 1 | Deploy (not done, needs the students) | Streamlit Community Cloud: connect the repo, main file `app.py` |
-| 2 | Open the public link before judging | Test it on a second device; a broken deployment found late is the biggest risk |
-| 3 | Record a backup demo | Script in section 11; a backup if the live link fails |
-| 4 | Slides | 7 slides, outline in section 11 |
-| 5 | Submit | Form from the WhatsApp channel; include problem ID FIN06; aim for 2+ hours before the deadline |
+| 1 | Open the public link before judging | Test it on a second device; a broken deployment found late is the biggest risk |
+| 2 | Record a backup demo | Script in section 11; a backup if the live link fails |
+| 3 | Slides | Rehearse the deck against the outline in section 11 |
+| 4 | Submit | Form from the WhatsApp channel; include problem ID FIN06; aim for 2+ hours before the deadline |
 
 Also: learn the system (read sections 4-7, run the commands in section 12) and sleep; a
 rested presenter scores better than one extra feature.
@@ -397,7 +398,8 @@ These go on slide 7 ("If we had more time") as they are.
 | `muleguard/evaluate.py` | Metrics, baselines, ring clustering, benchmark, ablation |
 | `muleguard/pipeline.py`, `__main__.py`, `storage.py` | Glue, command line, CSV files |
 | `dashboard/graph.py`, `app.py` | Network drawing and the dashboard |
-| `tests/` | 207 tests |
+| `tests/` | Automated tests |
+| `.github/workflows/tests.yml`, `ruff.toml` | Lint and tests on every push |
 | `docs/results/v1_original_worlds/`, `docs/results/v2_harder_worlds/`, `docs/results/v3_revised_scorecard/` | First (too easy), harder worlds with the frozen scorecard, and current (revised scorecard) benchmark outputs |
 
 ## 13. Limits to state openly
