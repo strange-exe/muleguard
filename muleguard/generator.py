@@ -3,7 +3,9 @@
 How it works, in four steps:
 1. Plan the mule rings (how many mules, which levels) so we know how many accounts are mules.
 2. Create all accounts with shuffled random ids, a bank and an opening date.
-3. Simulate legitimate behaviour (salaries, shopping, rent, payroll, remittances, settlement).
+3. Simulate legitimate behaviour (salaries, shopping, rent, payroll, remittances, settlement,
+   plus the honest fast-forwarders that look most like mules: savings-circle organisers,
+   small traders and one-off large pass-throughs).
 4. Simulate each ring as a time-ordered event queue, so every mule only forwards money it
    has already received (causally valid flows).
 
@@ -23,7 +25,7 @@ import pandas as pd
 
 from .config import SimConfig, get_config
 
-LEGIT_ROLES = ("regular", "merchant", "payroll", "remitter", "landlord", "student")
+LEGIT_ROLES = ("regular", "merchant", "payroll", "remitter", "landlord", "student", "pooler", "trader")
 MULE_ROLES = ("collector", "layer", "cashout")
 
 
@@ -84,6 +86,7 @@ class _WorldBuilder:
         self.reported: list[bool] = []
         self.purpose: list[str] = []  # internal only: used to pick mistaken reports
         self.atm_day_total: dict[tuple[int, int], float] = {}
+        self.passthrough_accounts: set[int] = set()  # internal only (tests/diagnostics)
 
     # ------------------------------------------------------------------ helpers
     def _add(self, src: str, dst: str, t: float, amount: float, channel: str,
@@ -190,7 +193,8 @@ class _WorldBuilder:
         n_legit = cfg.n_accounts - n_mules
         shares = {"merchant": cfg.merchant_share, "payroll": cfg.payroll_share,
                   "remitter": cfg.remitter_share, "landlord": cfg.landlord_share,
-                  "student": cfg.student_share}
+                  "student": cfg.student_share, "pooler": cfg.pooler_share,
+                  "trader": cfg.trader_share}
         legit_roles: list[str] = []
         for role, share in shares.items():
             legit_roles += [role] * int(round(share * n_legit))
@@ -233,7 +237,8 @@ class _WorldBuilder:
         if role in MULE_ROLES:
             new = rng.random() < cfg.mule_new_account_share
             return rng.uniform(3, 120) if new else rng.uniform(120, 900)
-        new_share = cfg.student_new_account_share if role == "student" else cfg.legit_new_account_share
+        new_share = {"student": cfg.student_new_account_share,
+                     "trader": cfg.trader_new_account_share}.get(role, cfg.legit_new_account_share)
         return rng.uniform(5, 180) if rng.random() < new_share else rng.uniform(180, 8 * 365)
 
     # ------------------------------------------------------------------ step 3: legitimate activity
@@ -243,19 +248,24 @@ class _WorldBuilder:
         self.merchant_weights = rng.lognormal(0.0, 0.7, size=len(R["merchant"]))  # a few very busy shops
         self.merchant_weights /= self.merchant_weights.sum()
 
-        # Earners have a salary. Rented/camouflaged mules get ordinary cover activity too.
-        earners = R["regular"] + R["remitter"] + R["landlord"]
+        # Earners have a salary. Rented/camouflaged mules get ordinary cover activity too,
+        # and so does a share of other recruited mules who simply lend their own account.
+        earners = R["regular"] + R["remitter"] + R["landlord"] + R["pooler"]
         cover_until: dict[int, float] = {}
+        self.salaried_mules: set[int] = set()
         for ring in rings:
             for m in ring.members:
                 if ring.kind == "rented":
                     cover_until[m] = ring.start_day * 24.0   # ordinary history, then rented out
                 elif ring.kind == "camouflaged":
                     cover_until[m] = self.horizon            # ordinary life all month long
+                elif rng.random() < cfg.mule_salaried_share:
+                    cover_until[m] = self.horizon            # an ordinary earner lending the account
+                    self.salaried_mules.add(m)
 
         salaries = self._salaries(earners, list(cover_until), cover_until)
         self._remittances(salaries)
-        for a in R["regular"] + R["remitter"] + R["landlord"]:
+        for a in earners:
             self._everyday_spending(a, cfg.spend_per_day, 0.0, self.horizon, purpose="purchase")
             self._bills(a, 0.0, self.horizon)
             self._cash_and_crypto(a, 0.0, self.horizon)
@@ -265,12 +275,16 @@ class _WorldBuilder:
                     self._add(f"EXT_OTHER_{int(rng.integers(1, cfg.n_ext_other + 1))}", self.ids[a],
                               self._daytime(int(rng.integers(cfg.n_days))), amt, self._channel(amt))
         for a, until in cover_until.items():
-            rate = cfg.spend_per_day if self.kind_of[a] == "rented" else cfg.camouflage_spend_per_day
+            ordinary = self.kind_of[a] == "rented" or a in self.salaried_mules
+            rate = cfg.spend_per_day if ordinary else cfg.camouflage_spend_per_day
             self._everyday_spending(a, rate, 0.0, until, purpose="cover_purchase")
             self._bills(a, 0.0, until)
         self._students()
         self._rent()
         self._payroll_bills()
+        self._savings_circles()
+        self._traders()
+        self._one_off_passthroughs()
         self._merchant_settlement()   # last: settlement sweeps what shops actually received
 
     def _salaries(self, earners: list[int], cover: list[int],
@@ -438,6 +452,131 @@ class _WorldBuilder:
         for p in self.by_role["payroll"]:
             self._bills(p, 0.0, self.horizon)
 
+    # ------------------------------------------------------------------ honest fast-forwarders
+    def _log_uniform(self, lo: float, hi: float) -> float:
+        """Amounts spread evenly on a log scale: as many Rs 2k-5k as Rs 20k-50k payments."""
+        return round(float(np.exp(self.rng.uniform(np.log(lo), np.log(hi)))), 2)
+
+    def _ext_other(self) -> str:
+        return f"EXT_OTHER_{int(self.rng.integers(1, self.cfg.n_ext_other + 1))}"
+
+    def _savings_circles(self) -> None:
+        """Savings-circle organisers ("pooler"): collect instalments, pay the pot to one member.
+
+        Why it is hard: many in-network payers, cross-bank, and most of the money leaves
+        within a day, while salary is only a small part of the organiser's inflow.
+        """
+        cfg, rng = self.cfg, self.rng
+        regulars = self.by_role["regular"]
+        for p in self.by_role["pooler"]:
+            pool = [r for r in regulars if r != p]
+            n_mem = min(int(rng.integers(cfg.pooler_members[0], cfg.pooler_members[1] + 1)), len(pool))
+            if n_mem < 2:
+                continue
+            members = [pool[int(i)] for i in rng.choice(len(pool), size=n_mem, replace=False)]
+            instalment = round(float(rng.uniform(*cfg.pooler_contribution)), -2)  # fixed, round amount
+            n_cycles = int(rng.integers(cfg.pooler_cycles[0], cfg.pooler_cycles[1] + 1))
+            winners = list(rng.permutation(n_mem))
+            day = int(rng.integers(0, 10))
+            for cycle in range(n_cycles):
+                if cycle > 0:
+                    day += int(rng.integers(12, 17))     # roughly a fortnightly second draw
+                collect = int(rng.integers(cfg.pooler_collect_days[0], cfg.pooler_collect_days[1] + 1))
+                pot, last = 0.0, 0.0
+                for m in members:
+                    t = self._daytime(day + int(rng.integers(0, collect)))
+                    amt = round(instalment * rng.uniform(0.98, 1.0), 2)  # some pay a little short
+                    self._add(self.ids[m], self.ids[p], t, amt, self._channel(amt), purpose="pool")
+                    pot += amt
+                    last = max(last, t)
+                payout = _floor2(pot * (1.0 - rng.uniform(*cfg.pooler_commission)))
+                winner = members[int(winners[cycle % n_mem])]
+                t_pay = last + rng.uniform(*cfg.pooler_payout_delay_hours)
+                self._add(self.ids[p], self.ids[winner], t_pay, payout, self._channel(payout))
+
+    def _traders(self) -> None:
+        """Small traders / freelancers on a personal account ("trader"): no salary,
+        customer payments in, most of it paid on to a supplier within a day or two."""
+        cfg, rng = self.cfg, self.rng
+        regulars, merchants, traders = self.by_role["regular"], self.by_role["merchant"], self.by_role["trader"]
+        for a in traders:
+            suppliers: list[str] = []
+            for _ in range(int(rng.integers(1, 3))):
+                in_net = [x for x in merchants + traders if x != a]
+                if in_net and rng.random() < cfg.trader_in_network_supplier_share:
+                    suppliers.append(self.ids[self._pick(in_net)])
+                else:
+                    suppliers.append(self._ext_other())
+            sales: list[tuple[float, float]] = []
+            for _ in range(int(rng.integers(cfg.trader_customers[0], cfg.trader_customers[1] + 1))):
+                t = self._daytime(int(rng.integers(cfg.n_days)))
+                amt = self._log_uniform(*cfg.trader_sale_amount)
+                if rng.random() < cfg.trader_external_customer_share:
+                    self._add(self._ext_other(), self.ids[a], t, amt, self._channel(amt), purpose="sale")
+                else:
+                    self._add(self.ids[self._pick(regulars)], self.ids[a], t, amt, self._channel(amt),
+                              purpose="sale")
+                sales.append((t, amt))
+            sales.sort()
+            # Pay suppliers in batches: the first unpaid sale starts a clock; when it runs
+            # out, a share of everything received since the last payment goes to a supplier.
+            frac = rng.uniform(*cfg.trader_forward_fraction)
+            withdraws = rng.random() < cfg.trader_atm_share
+            i = 0
+            while i < len(sales):
+                t_pay = sales[i][0] + rng.uniform(*cfg.trader_forward_delay_hours)
+                batch = 0.0
+                while i < len(sales) and sales[i][0] < t_pay:
+                    batch += sales[i][1]
+                    i += 1
+                amt = _floor2(batch * frac)
+                self._add(self.ids[a], self._pick(suppliers), t_pay, amt, self._channel(amt))
+                if withdraws:
+                    # cash for running costs and living, taken from the margin kept back
+                    margin_cash = batch * (1 - frac) * rng.uniform(*cfg.trader_cash_fraction)
+                    cash = 500.0 * min(int(margin_cash // 500), int(cfg.atm_withdrawal_cap // 500))
+                    if cash > 0:
+                        self._add(self.ids[a], "CASH", t_pay + rng.uniform(0.2, 6.0), cash, "ATM")
+            self._everyday_spending(a, cfg.trader_spend_per_day, 0.0, self.horizon, purpose="purchase")
+            self._bills(a, 0.0, self.horizon)
+            self._cash_and_crypto(a, 0.0, self.horizon)
+
+    def _one_off_passthroughs(self) -> None:
+        """A few ordinary accounts receive one large sum (loan, sale proceeds, family money)
+        and send almost all of it on within a day, often to another bank or partly as cash."""
+        cfg, rng = self.cfg, self.rng
+        regulars = self.by_role["regular"]
+        n = int(round(cfg.passthrough_share * len(regulars)))
+        if n == 0 or len(regulars) < 3:
+            return
+        chosen = [regulars[int(i)] for i in rng.choice(len(regulars), size=n, replace=False)]
+        self.passthrough_accounts = set(chosen)
+        for a in chosen:
+            amt = self._log_uniform(*cfg.passthrough_amount)
+            t = self._daytime(int(rng.integers(0, cfg.n_days - 1)))
+            if rng.random() < cfg.passthrough_in_network_source_share:
+                src = self.ids[self._pick([r for r in regulars if r != a])]
+            else:
+                src = self._ext_other()
+            self._add(src, self.ids[a], t, amt, self._channel(amt, bulk=True))
+            to_send = _floor2(amt * rng.uniform(*cfg.passthrough_forward_fraction))
+            t_out = t + rng.uniform(*cfg.passthrough_delay_hours)
+            if rng.random() < cfg.passthrough_cash_share:
+                for _ in range(int(rng.integers(1, 4))):      # under the per-withdrawal cap, same day
+                    cash = 500.0 * int(rng.integers(10, int(cfg.atm_withdrawal_cap // 500) + 1))
+                    cash = min(cash, 500.0 * int(to_send * 0.5 // 500))
+                    if cash <= 0:
+                        break
+                    t_out += rng.uniform(0.05, 0.5)
+                    self._add(self.ids[a], "CASH", t_out, cash, "ATM")
+                    to_send = round(to_send - cash, 2)
+            other_bank = [r for r in regulars if self.bank[r] != self.bank[a]]
+            if other_bank and rng.random() < 0.5:
+                dst = self.ids[self._pick(other_bank)]        # e.g. a relative or seller at another bank
+            else:
+                dst = self._ext_other()                       # e.g. a dealer or builder outside the network
+            self._add(self.ids[a], dst, t_out + rng.uniform(0.02, 0.5), to_send, self._channel(to_send, bulk=True))
+
     def _merchant_settlement(self) -> None:
         """Shops sweep receipts out nightly or weekly (the 'fast pass-through' look-alike)."""
         cfg, rng = self.cfg, self.rng
@@ -516,11 +655,12 @@ class _WorldBuilder:
                       ring=ring.ring_id, reported=reported, purpose="victim")
             heapq.heappush(heap, (t, next(seq), "credit", entry, amt))
 
+        cfg = self.cfg
         balance = {m: 0.0 for m in ring.members}
         kept = {m: 0.0 for m in ring.members}
         pending = {m: False for m in ring.members}
         exits = set(ring.exits)
-        lo, hi = self.cfg.hop_delay_hours[ring.kind]
+        lo, hi = cfg.hop_delay_hours[ring.kind]
         while heap:
             t, _, event, acct, amt = heapq.heappop(heap)
             if event == "credit":
@@ -534,6 +674,15 @@ class _WorldBuilder:
             keep = round(available * ring.cut[acct], 2)
             kept[acct] += keep
             to_move = _floor2(available - keep)
+            if event == "sweep" and rng.random() < cfg.mule_slow_hop_share:
+                # Slow hop: forward only part now and hold the rest several times longer.
+                # The cut is taken again on the held remainder (a slightly bigger fee).
+                to_move = _floor2(to_move * rng.uniform(*cfg.mule_slow_hop_prompt_fraction))
+                pending[acct] = True
+                delay = rng.uniform(lo, hi) * rng.uniform(*cfg.mule_slow_hop_factor)
+                heapq.heappush(heap, (t + delay, next(seq), "late_sweep", acct, 0.0))
+                if to_move <= 0:
+                    continue
             if acct in exits:
                 moved = self._cash_out(ring, acct, t, to_move)
             else:
@@ -590,9 +739,14 @@ class _WorldBuilder:
 
     # ------------------------------------------------------------------ mistaken reports + output
     def mistaken_reports(self) -> None:
-        """A few honest shop payments get disputed/reported by mistake (noise in 'reported')."""
+        """Noise in 'reported': a few honest shop payments are disputed by mistake, and a few
+        customer payments to traders / savings-circle instalments are disputed too, so
+        reported money can land on honest fast-forwarders. Only in-network payers report."""
+        rate = {"purchase": self.cfg.mistaken_report_rate,
+                "sale": self.cfg.dispute_report_rate, "pool": self.cfg.dispute_report_rate}
         for i, p in enumerate(self.purpose):
-            if p == "purchase" and self.rng.random() < self.cfg.mistaken_report_rate:
+            r = rate.get(p, 0.0)
+            if r > 0 and self.rng.random() < r and not self.src[i].startswith("EXT_"):
                 self.reported[i] = True
 
     def to_world(self, scenario: str, seed: int) -> World:
