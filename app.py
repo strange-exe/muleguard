@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard import graph
+from dashboard.story import ring_story
 from muleguard.evaluate import (
     TRAIN_SCENARIO,
     TRAIN_SEEDS,
@@ -137,6 +138,38 @@ tab_net, tab_alerts, tab_rings, tab_eval, tab_data = st.tabs(
     ["Network", "Alerts", "Rings", "Evaluation", "Data"])
 
 
+def reading_guide() -> None:
+    """How to read the network picture, in the words an analyst would use."""
+    with st.expander("How to read this picture"):
+        st.markdown(
+            "- **Shape and colour = what the detector decided.** Red diamond: flagged, score 70 or "
+            "more. Amber square: flagged, score below 70. White triangle: not flagged, but it links "
+            "flagged accounts, so it is listed for review. Grey circle: an ordinary counterparty. "
+            "Cross: cash or a crypto exchange, where money leaves the banking system.\n"
+            "- **Size = money handled.** A bigger marker received and sent more money in the period.\n"
+            "- **Lines = money moved.** The arrow points from sender to receiver and a thicker line "
+            "means more money (log scale). Green lines leave as cash or crypto. Blue dashed lines "
+            "include a payment the sender reported as fraud.\n"
+            "- **One ring in focus** is drawn left to right in the order money moved: who paid in, "
+            "the ring's accounts, then where it went. Labels show the last four characters of the "
+            "account number and its score; amounts are printed on the biggest lines.\n"
+            "- **Hover** over a marker for its score and reasons, or over the middle of a line for "
+            "the amount and number of payments.\n"
+            "- The picture is evidence for review, not proof. It never shows every transaction.")
+
+
+def show_ring_story(cluster_id: int) -> None:
+    """Plain-English facts about one ring (counts and sums from transactions; no labels)."""
+    grp = members[members["cluster_id"] == cluster_id]
+    lines = ring_story(world.transactions, world.accounts, scored,
+                       list(grp.loc[~grp["is_bridge"], "account_id"]),
+                       list(grp.loc[grp["is_bridge"], "account_id"]))
+    with st.container(border=True):
+        st.markdown(f"**What ring {cluster_id} did, in plain words**")
+        st.markdown("\n".join(f"- {line}" for line in lines))
+        st.caption("Counts and sums read from the transactions. Grounds for review, not proof.")
+
+
 def table_view(df: pd.DataFrame, label: str = "View as table") -> None:
     """Every chart gets a table twin (accessibility, and lets judges read exact values)."""
     with st.expander(label):
@@ -158,11 +191,18 @@ with tab_net:
                           else f"Suspected ring {c} ({sizes.get(c, '?')} flagged accounts)")
     res = graph.build_network(scored, world.transactions, world.accounts, members, threshold,
                               None if choice == "All flagged" else int(choice))
+    if choice != "All flagged":
+        show_ring_story(int(choice))
     st.plotly_chart(res.fig, width="stretch")
-    st.caption("Overview: flagged accounts, bridge candidates and their cash or crypto exits. "
-               "Pick one ring under Focus to also see its unflagged counterparties (largest by "
-               "money). Never every transaction. Arrows show the direction money moved; a thicker "
-               "line means more money (log scale). Hover a node or the middle of a line for details.")
+    if choice == "All flagged":
+        st.caption("Overview: every flagged account, the go-between accounts that link them, and "
+                   "their cash or crypto exits. Each cluster is one suspected ring. Pick a ring "
+                   "under Focus to follow its money step by step.")
+    else:
+        st.caption("Read left to right: who paid in, the ring's accounts in the order money "
+                   "reached them, and where it went. Unflagged counterparties are limited to the "
+                   "largest by money.")
+    reading_guide()
     if res.note:
         st.info(res.note)
     if not res.nodes.empty:
@@ -279,9 +319,10 @@ with tab_rings:
             mem["True mule (ground truth)"] = mem["account_id"].map(lab["is_mule"])
         ring_net = graph.build_network(scored, world.transactions, world.accounts, members,
                                        threshold, int(rid))
+        show_ring_story(int(rid))
         st.plotly_chart(ring_net.fig, width="stretch", key="ring_fig")
-        st.caption("This ring with its largest unflagged counterparties. Arrows show the "
-                   "direction money moved; the same view is under Network, Focus.")
+        st.caption("Read left to right: who paid in, the ring's accounts, where the money went. "
+                   "How to read the shapes and lines is explained under the Network tab.")
         st.dataframe(mem.drop(columns=["is_bridge", "cluster_id"]).sort_values(
             ["status", "score"], ascending=[False, False]),
             width="stretch", hide_index=True,
