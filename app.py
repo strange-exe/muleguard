@@ -247,7 +247,8 @@ with tab_eval:
         ev = evaluation_view(scenario, seed, threshold, with_ml)
         m = ev["metrics"]
         st.markdown(f"**Scenario `{scenario}`, seed {seed}.** `standard` is the tuning scenario; "
-                    "`hard` and `shifted` are held out (never used to choose scoring values). "
+                    "`hard` and `shifted` were never used to choose scoring values, but two changes "
+                    "(harder data, one feature) were made after seeing them: see the README. "
                     "ML baselines are trained on standard seeds 1-5. One seed is a single "
                     "sample, not a reportable result: see the README for 5-seed mean and spread.")
         for n in ev["notes"]:
@@ -266,8 +267,8 @@ with tab_eval:
 
         st.markdown("#### Scorecard vs baselines at the same alert count")
         st.caption(f"Every method gets the same budget of {m['n_flagged']} alerts (its top-scored "
-                   "accounts). The scorecard is the explainable choice; comparable accuracy to the "
-                   "ML models is the claim, not higher accuracy.")
+                   "accounts). The trained models are more accurate on this data but need labelled "
+                   "fraud cases; the scorecard needs none and explains every point.")
         rows = {"scorecard": m, **ev["methods"]}
         rows = {graph.METHOD_LABELS[key]: v for key, v in rows.items() if key in graph.METHOD_LABELS}
         cmp = pd.DataFrame({name: {"Precision": v["precision"], "Recall": v["recall"],
