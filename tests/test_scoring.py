@@ -1,4 +1,4 @@
-"""Tests for muleguard.scoring, written from the specification (CONTEXT.md section 5).
+"""Tests for muleguard.scoring, written from the specification (PLAN.md section 6).
 
 Expected values are derived from the SIGNALS / REDUCTIONS constants, so ramp end-points
 may be retuned without breaking the tests. Feature rows are hand-built.
