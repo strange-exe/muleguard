@@ -24,8 +24,10 @@ question it answers best:
   accident of ordering); pro-rata spreads the taint evenly over the mixed
   balance, which is stable and conservative.
 
-Both are processed in time order (timestamp, then txn_id), so money can never be
-"tainted" by a reported payment that arrived after it had already left. This
+Both are processed in time order, so money can never be "tainted" by a reported
+payment that arrived after it had already left. Known difference for payments
+with the SAME timestamp: taint follows (timestamp, txn_id) order, while the FIFO
+match lets a debit use any credit stamped at or before it. This
 fixes the known simplification in the original plan, which ignored order.
 """
 

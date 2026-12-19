@@ -276,3 +276,48 @@ def test_quick_out_share_equals_fifo_share_without_a_standing_balance():
     tx = make_txns([(0, "EXT_OTHER_1", "M", 10_000), (2, "M", "X", 9_000)])
     f = compute_features(acc, tx).loc["M"]
     assert f["quick_out_share_24h"] == pytest.approx(f["fwd_share_24h"]) == pytest.approx(0.9)
+
+
+# --------------------------------------------------------------------------- #
+# Salary share, payroll recognition and the chain signal (drive M3 and R8)
+# --------------------------------------------------------------------------- #
+def _payroll_world(n_payees: int):
+    """FUND pays P once; P pays `n_payees` people Rs 6,000 each an hour later."""
+    payees = [f"E{i:02d}" for i in range(n_payees)]
+    acc = make_accounts(["FUND", "P", *payees])
+    tx = make_txns([(0, "FUND", "P", 6_000 * n_payees),
+                    *[(1, "P", e, 6_000) for e in payees]])
+    return compute_features(acc, tx, as_of=T0 + pd.Timedelta(days=10)), payees
+
+
+def test_salary_share_counts_external_employer_inflow():
+    acc = make_accounts(["A", "B"])
+    tx = make_txns([(0, "EXT_EMPLOYER_1", "A", 30_000), (1, "B", "A", 10_000)])
+    f = compute_features(acc, tx, as_of=T0 + pd.Timedelta(days=10))
+    assert f.loc["A", "salary_in_share"] == pytest.approx(0.75)
+    assert f.loc["B", "salary_in_share"] == 0
+
+
+def test_payroll_account_is_recognised_by_behaviour_at_ten_payees():
+    f, payees = _payroll_world(10)
+    assert (f.loc[payees, "salary_in_share"] == 1.0).all()
+    # The payroll account forwards everything within the hour, but its payees are
+    # not "fed by a pass-through account": payroll is excluded from the chain signal.
+    assert (f.loc[payees, "in_from_fast_share"] == 0).all()
+
+
+def test_nine_payees_is_not_payroll():
+    f, payees = _payroll_world(9)
+    assert (f.loc[payees, "salary_in_share"] == 0).all()
+    assert (f.loc[payees, "in_from_fast_share"] == 1.0).all()
+
+
+def test_chain_signal_needs_a_sender_that_passes_money_on_quickly():
+    acc = make_accounts(["FAST", "SLOW", "X", "Y"])
+    tx = make_txns([
+        (0, "EXT_OTHER_1", "FAST", 10_000), (2, "FAST", "X", 10_000),
+        (0, "EXT_OTHER_2", "SLOW", 10_000), (100, "SLOW", "Y", 10_000),
+    ])
+    f = compute_features(acc, tx, as_of=T0 + pd.Timedelta(days=10))
+    assert f.loc["X", "in_from_fast_share"] == pytest.approx(1.0)
+    assert f.loc["Y", "in_from_fast_share"] == 0
