@@ -16,7 +16,9 @@ from muleguard.__main__ import main
 from muleguard.config import get_config
 from muleguard.evaluate import (
     ablation,
+    ablation_over_seeds,
     benchmark,
+    hard_decomposition,
     hard_factors,
     report_rate_sweep,
 )
@@ -105,3 +107,40 @@ def test_cli_run_prints_metrics_and_saves_csvs(tmp_path, capsys):
     for name in ("scored.csv", "rings.csv", "threshold_sweep.csv"):
         assert (tmp_path / name).stat().st_size > 0
     assert not {"is_mule", "role", "ring_id"} & set(pd.read_csv(tmp_path / "scored.csv").columns)
+
+
+def test_ablation_over_seeds_averages_single_world_tables():
+    one = ablation_over_seeds("standard", (101,))
+    assert list(one["disabled"]) == ["(none)", *SIGNAL_CODES, *REDUCTION_CODES]
+    assert one.loc[0, "d_recall"] == 0 and one.loc[0, "d_precision"] == 0
+
+
+def test_hard_decomposition_brackets_standard_and_hard():
+    """Row 0 is plain standard, the last row is the full hard config; both must
+    match the committed benchmark for seed 101."""
+    table = hard_decomposition(seeds=(101,))
+    assert table.loc[0, "variant"] == "standard" and table.loc[0, "d_recall"] == 0
+    assert table["variant"].iloc[-1] == "all hard factors"
+    assert len(table) == len(hard_factors()) + 2
+    committed = pd.read_csv(RESULTS / "benchmark_runs.csv")
+    committed = committed[(committed["seed"] == 101) & (committed["method"] == "scorecard")]
+    for row, scenario in ((table.iloc[0], "standard"), (table.iloc[-1], "hard")):
+        ref = committed[committed["scenario"] == scenario].iloc[0]
+        assert row["recall_mean"] == pytest.approx(ref["recall"], abs=1e-9)
+        assert row["precision_mean"] == pytest.approx(ref["precision"], abs=1e-9)
+
+
+def test_cli_benchmark_and_analyze_save_their_tables(tmp_path, monkeypatch, capsys):
+    """Wiring only: the experiment functions are replaced by stubs so this is fast."""
+    import muleguard.__main__ as cli
+    table = pd.DataFrame({"x": [1.0]})
+    monkeypatch.setattr(cli.ev, "benchmark", lambda **kw: (table, table))
+    monkeypatch.setattr(cli.ev, "ablation_over_seeds", lambda *a, **kw: table)
+    monkeypatch.setattr(cli.ev, "report_rate_sweep", lambda **kw: table)
+    monkeypatch.setattr(cli.ev, "hard_decomposition", lambda **kw: table)
+    main(["benchmark", "--seeds", "1", "--no-ml", "--out", str(tmp_path)])
+    main(["analyze", "--seeds", "1", "--out", str(tmp_path)])
+    saved = {p.name for p in tmp_path.iterdir()}
+    assert {"benchmark.csv", "benchmark_runs.csv", "ablation.csv",
+            "report_rate_sweep.csv", "hard_decomposition.csv"} <= saved
+    assert "hard scenario, one factor at a time" in capsys.readouterr().out

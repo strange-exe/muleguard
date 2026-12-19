@@ -1,4 +1,10 @@
 target-version = "py312"
+line-length = 120
 
 [lint]
-select = ["F", "I"]
+# F pyflakes, I import order, E/W style, B likely bugs, UP outdated syntax,
+# SIM needless complexity, C4 comprehensions, PERF slow loops.
+select = ["F", "I", "E", "W", "B", "UP", "SIM", "C4", "PERF"]
+# C408: Plotly code reads better with dict(width=2, color=...) than nested literals.
+# SIM108: a four-line if/else is kept where a one-line ternary would be harder to read.
+ignore = ["C408", "SIM108"]

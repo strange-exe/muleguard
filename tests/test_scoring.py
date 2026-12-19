@@ -41,7 +41,7 @@ def make_features(rows: list[dict], ids: list[str] | None = None) -> pd.DataFram
     """Feature table with exactly FEATURE_COLUMNS. Defaults describe a quiet, old,
     ordinary account whose inflow is above the low-activity floor (so no reduction
     fires and no signal scores), so each test only sets what it cares about."""
-    base = {c: 0.0 for c in FEATURE_COLUMNS}
+    base = dict.fromkeys(FEATURE_COLUMNS, 0.0)
     base.update(total_in=100_000.0, account_age_days=1_000.0, median_dwell_hours=np.nan)
     df = pd.DataFrame([{**base, **r} for r in rows], columns=FEATURE_COLUMNS)
     df.index = pd.Index(ids or [f"AC{i:06d}" for i in range(len(rows))], name="account_id")
@@ -209,7 +209,7 @@ def test_fully_idle_account_no_inflow_has_no_risk_signals():
 def test_all_zero_feature_row_scores_low():
     # Literal all-zero row (age 0 counts as a brand-new account, so R4 may add points,
     # but M0 must keep an empty account from being flagged).
-    row = pd.DataFrame([{c: 0.0 for c in FEATURE_COLUMNS}], index=["X"])
+    row = pd.DataFrame([dict.fromkeys(FEATURE_COLUMNS, 0.0)], index=["X"])
     out = score_accounts(row)
     assert out["score"].iloc[0] < DEFAULT_THRESHOLD
 

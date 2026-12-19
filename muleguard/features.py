@@ -142,7 +142,7 @@ def fifo_matches(
     dwells: list[float] = []
     next_credit = 0
     n_credits = len(credit_times)
-    for d_time, d_amount in zip(debit_times, debit_amounts):
+    for d_time, d_amount in zip(debit_times, debit_amounts, strict=True):
         while next_credit < n_credits and credit_times[next_credit] <= d_time:
             queue.append([float(credit_times[next_credit]),
                           float(credit_amounts[next_credit])])
@@ -185,9 +185,11 @@ def _dwell_features(
     def split_by_account(idx: np.ndarray) -> dict[int, np.ndarray]:
         """Row positions per account, keeping time order (stable sort)."""
         rows = np.flatnonzero(idx >= 0)
+        if rows.size == 0:          # nobody on this side: np.split would return one empty piece
+            return {}
         rows = rows[np.argsort(idx[rows], kind="stable")]
         keys, starts = np.unique(idx[rows], return_index=True)
-        return dict(zip(keys.tolist(), np.split(rows, starts[1:])))
+        return dict(zip(keys.tolist(), np.split(rows, starts[1:]), strict=True))
 
     credits = split_by_account(acct_idx_in)
     debits = split_by_account(acct_idx_out)
@@ -244,7 +246,7 @@ def propagate_taint(
     tainted = [0.0] * n_accounts
     tainted_in = [0.0] * n_accounts
     for s, d, a, rep in zip(src_idx.tolist(), dst_idx.tolist(),
-                            amount.tolist(), reported.tolist()):
+                            amount.tolist(), reported.tolist(), strict=True):
         part = 0.0  # tainted part of this payment taken from the sender
         if s >= 0:
             bal = balance[s]

@@ -19,8 +19,10 @@ seeds (42 and 101-105) or the held-out scenarios `hard` and `shifted`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache
+from typing import Any
 
 import networkx as nx
 import numpy as np
@@ -149,7 +151,7 @@ def find_rings(
     g = nx.Graph()
     g.add_nodes_from(sorted(flagged_set))
     direct = tx_int[tx_int["src"].isin(flagged_set) & tx_int["dst"].isin(flagged_set)]
-    g.add_edges_from(zip(direct["src"], direct["dst"]))
+    g.add_edges_from(zip(direct["src"], direct["dst"], strict=True))
     bridges_of: dict[frozenset, set[str]] = {}
     for a, b, c in _bridge_links(tx_int, flagged_set, counterparties):
         g.add_edge(a, c)
@@ -157,7 +159,7 @@ def find_rings(
 
     comps = [sorted(c) for c in nx.connected_components(g) if len(c) >= 2]
     comps.sort(key=lambda c: (-len(c), c[0]))
-    rows = []
+    rows: list[tuple[str, int, bool]] = []
     for cid, comp in enumerate(comps):
         comp_set = set(comp)
         bridges: set[str] = set()
@@ -247,7 +249,7 @@ def cluster_purity(members: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:
     if members.empty:
         return pd.DataFrame(columns=cols)
     m = members.merge(labels[["account_id", "is_mule", "ring_id"]], on="account_id", how="left")
-    rows = []
+    rows: list[dict[str, Any]] = []
     for cid, g in m.groupby("cluster_id"):
         core, br = g[~g["is_bridge"]], g[g["is_bridge"]]
         rings = core.loc[core["is_mule"], "ring_id"].nunique()
@@ -333,7 +335,7 @@ def threshold_sweep(scored: pd.DataFrame, labels: pd.DataFrame,
     """Precision / recall / F1 / alert count at each threshold."""
     y = labels.set_index("account_id")["is_mule"].reindex(scored.index).fillna(False) \
         .to_numpy(dtype=bool)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for t in thresholds:
         f = (scored["score"] >= t).to_numpy()
         p, r, f1 = _prf(f, y)
@@ -425,7 +427,7 @@ def baseline_logreg(features: pd.DataFrame, world_key: tuple[str, int] | None = 
     return pd.Series(100 * p, index=features.index, name="score")
 
 
-BASELINES = {
+BASELINES: dict[str, Callable[..., pd.Series]] = {
     "busiest": baseline_busiest,
     "passthrough_rule": baseline_passthrough_rule,
     "logreg": baseline_logreg,
@@ -515,8 +517,7 @@ def ablation(features: pd.DataFrame, labels: pd.DataFrame,
 
     full = metrics(set())
     rows = [{"disabled": "(none)", **full}]
-    for code in SIGNAL_CODES + REDUCTION_CODES:
-        rows.append({"disabled": code, **metrics({code})})
+    rows.extend({"disabled": code, **metrics({code})} for code in SIGNAL_CODES + REDUCTION_CODES)
     df = pd.DataFrame(rows)
     for k in ("precision", "recall", "f1", "pr_auc"):
         df[f"d_{k}"] = df[k] - full[k]
@@ -551,11 +552,10 @@ def _metrics_for_config(cfg, seeds, threshold) -> list[dict]:
 def report_rate_sweep(rates=(0.1, 0.2, 0.35, 0.5, 0.6), seeds=REPORT_SEEDS,
                       threshold: float = DEFAULT_THRESHOLD) -> pd.DataFrame:
     """Vary the (assumed) share of victims who report, on the standard scenario."""
-    rows = []
+    rows: list[dict[str, Any]] = []
     for rate in rates:
         cfg = replace(get_config("standard"), report_rate=rate)
-        for r in _metrics_for_config(cfg, seeds, threshold):
-            rows.append({"report_rate": rate, **r})
+        rows.extend({"report_rate": rate, **r} for r in _metrics_for_config(cfg, seeds, threshold))
     runs = pd.DataFrame(rows)
     return _mean_std(runs, ["report_rate"], ("precision", "recall", "pr_auc", "value_recall"))
 
@@ -571,16 +571,15 @@ def hard_decomposition(seeds=REPORT_SEEDS, threshold: float = DEFAULT_THRESHOLD)
     """Start from `standard` and switch ONE hard-scenario factor at a time, then
     all of them, to see which factor costs the most recall."""
     factors = hard_factors()
-    variants = {"standard": {}}
+    variants: dict[str, dict[str, Any]] = {"standard": {}}
     variants.update({f"only {k}": {k: v} for k, v in factors.items()})
     variants["all hard factors"] = dict(factors)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for name, change in variants.items():
         base = get_config("standard")
-        cfg = replace(base, **{k: (dict(v) if isinstance(v, dict) else v)
-                               for k, v in change.items()})
-        for r in _metrics_for_config(cfg, seeds, threshold):
-            rows.append({"variant": name, **r})
+        overrides: dict[str, Any] = {k: (dict(v) if isinstance(v, dict) else v) for k, v in change.items()}
+        cfg = replace(base, **overrides)
+        rows.extend({"variant": name, **r} for r in _metrics_for_config(cfg, seeds, threshold))
     runs = pd.DataFrame(rows)
     kind_cols = [c for c in runs.columns if c.startswith("recall_") and c != "recall"]
     table = _mean_std(runs, ["variant"], ("precision", "recall", "pr_auc", "value_recall"))

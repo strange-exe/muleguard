@@ -247,8 +247,8 @@ def score_accounts(features: pd.DataFrame, disabled: set[str] | None = None) -> 
     codes_col, reasons_col = [], []
     pts_df = pd.DataFrame(pts, index=f.index)
     red_df = pd.DataFrame(red, index=f.index)
-    for (acct, prow), (_, rrow), (_, frow) in zip(pts_df.iterrows(), red_df.iterrows(),
-                                                  f.iterrows()):
+    for (_acct, prow), (_, rrow), (_, frow) in zip(pts_df.iterrows(), red_df.iterrows(),
+                                                  f.iterrows(), strict=True):
         active = sorted(((c, v) for c, v in prow.items() if v >= REASON_MIN_POINTS),
                         key=lambda cv: -cv[1])
         # A reduction is only a reason when there were points for it to reduce.

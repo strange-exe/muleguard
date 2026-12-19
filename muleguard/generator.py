@@ -175,7 +175,7 @@ class _WorldBuilder:
         Two payers may share a payee, which is how split money re-merges.
         """
         edges: dict[int, list[int]] = {a: [] for level in levels for a in level}
-        for parents, children in zip(levels[:-1], levels[1:]):
+        for parents, children in zip(levels[:-1], levels[1:], strict=True):
             for c in children:                               # every child must receive something
                 edges[self._pick(parents)].append(c)
             for p in parents:                                # every parent must send somewhere
@@ -430,22 +430,22 @@ class _WorldBuilder:
         landlords = self.by_role["landlord"]
         if not landlords:
             return
-        received = {l: 0.0 for l in landlords}
-        last_rent = {l: 0.0 for l in landlords}
+        received = dict.fromkeys(landlords, 0.0)
+        last_rent = dict.fromkeys(landlords, 0.0)
         for a in self.by_role["regular"]:
             if rng.random() >= cfg.renter_share:
                 continue
-            l = self._pick(landlords)
+            lord = self._pick(landlords)
             t = self._daytime(int(rng.integers(0, 6)))
             amt = self._lognormal(15_000, 0.4, 6_000, 60_000)
-            self._add(self.ids[a], self.ids[l], t, amt, self._channel(amt), purpose="rent")
-            received[l] += amt
-            last_rent[l] = max(last_rent[l], t)
-        for l in landlords:
-            if received[l] > 0:
-                emi = _floor2(received[l] * rng.uniform(*cfg.landlord_emi_fraction))
-                t = last_rent[l] + rng.uniform(24, 120)
-                self._add(self.ids[l], f"EXT_BILLER_{int(rng.integers(1, cfg.n_ext_billers + 1))}",
+            self._add(self.ids[a], self.ids[lord], t, amt, self._channel(amt), purpose="rent")
+            received[lord] += amt
+            last_rent[lord] = max(last_rent[lord], t)
+        for lord in landlords:
+            if received[lord] > 0:
+                emi = _floor2(received[lord] * rng.uniform(*cfg.landlord_emi_fraction))
+                t = last_rent[lord] + rng.uniform(24, 120)
+                self._add(self.ids[lord], f"EXT_BILLER_{int(rng.integers(1, cfg.n_ext_billers + 1))}",
                           t, emi, self._channel(emi, bulk=True))
 
     def _payroll_bills(self) -> None:
@@ -656,9 +656,9 @@ class _WorldBuilder:
             heapq.heappush(heap, (t, next(seq), "credit", entry, amt))
 
         cfg = self.cfg
-        balance = {m: 0.0 for m in ring.members}
-        kept = {m: 0.0 for m in ring.members}
-        pending = {m: False for m in ring.members}
+        balance = dict.fromkeys(ring.members, 0.0)
+        kept = dict.fromkeys(ring.members, 0.0)
+        pending = dict.fromkeys(ring.members, False)
         exits = set(ring.exits)
         lo, hi = cfg.hop_delay_hours[ring.kind]
         while heap:
@@ -696,7 +696,7 @@ class _WorldBuilder:
         weights = rng.dirichlet(np.full(len(targets), 2.0))
         sent = 0.0
         t_send = t
-        for target, w in zip(targets, weights):
+        for target, w in zip(targets, weights, strict=True):
             for piece in self._structure(_floor2(total * w)):
                 if piece <= 0:
                     continue
