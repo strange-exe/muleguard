@@ -15,7 +15,10 @@ analyst can check, the weights can be argued about in plain language, and the sa
 table works on any bank's data without training labels.
 
 Golden rule: this module reads the feature table only. It never sees labels.
-All ramp values were tuned on the `standard` scenario (seeds 1-5) only.
+All ramp values were tuned on the `standard` scenario (seeds 1-5) only. After the
+synthetic worlds were made harder, one change was made, again using standard seeds
+1-5 only: R1 and R8 read the newest-first "quick out" shares instead of the FIFO
+shares, because FIFO hides fast pass-through in accounts that already hold a balance.
 """
 
 from __future__ import annotations
@@ -77,9 +80,10 @@ class Reduction:
 # The frozen table (values chosen on standard seeds 1-5; see README)
 # --------------------------------------------------------------------------- #
 SIGNALS: list[Signal] = [
-    Signal("R1", "Rapid pass-through", 30, "fwd_share_24h / fwd_share_72h", 0.30, 0.80,
-           "Share of incoming money forwarded within 24 h; money forwarded within 72 h "
-           f"earns {SLOW_CREDIT:.0%} of the credit so slow movers are not invisible."),
+    Signal("R1", "Rapid pass-through", 30, "quick_out_share_24h / quick_out_share_72h", 0.30, 0.80,
+           "Share of incoming money followed by a matching outflow within 24 h (newest "
+           f"money first); within 72 h earns {SLOW_CREDIT:.0%} of the credit so slow movers "
+           "are not invisible."),
     Signal("R3", "Funds from reported fraud", 25, "taint", 0.05, 0.30,
            "Share of inflow traceable (pro-rata, in time order) to payments that victims reported."),
     Signal("R2", "Low retention", 10, "pass_through", 0.70, 0.95,
@@ -136,8 +140,8 @@ def signal_fraction(code: str, f: pd.DataFrame) -> np.ndarray:
     """0..1 strength of a signal for every row of the feature table."""
     s = _SIG[code]
     if code == "R1":
-        fast = ramp(_col(f, "fwd_share_24h"), s.lo, s.hi)
-        slow = SLOW_CREDIT * ramp(_col(f, "fwd_share_72h"), s.lo, s.hi)
+        fast = ramp(_col(f, "quick_out_share_24h"), s.lo, s.hi)
+        slow = SLOW_CREDIT * ramp(_col(f, "quick_out_share_72h"), s.lo, s.hi)
         return np.maximum(fast, slow)
     return ramp(_col(f, s.feature), s.lo, s.hi)
 
@@ -160,8 +164,8 @@ def _fmt_rs(x: float) -> str:
 
 def _signal_text(code: str, row: pd.Series) -> str:
     if code == "R1":
-        return (f"{row['fwd_share_24h']:.0%} of incoming money left within 24 hours "
-                f"({row['fwd_share_72h']:.0%} within 72 hours)")
+        return (f"{row['quick_out_share_24h']:.0%} of incoming money was followed out within "
+                f"24 hours ({row['quick_out_share_72h']:.0%} within 72 hours)")
     if code == "R2":
         return f"sent on {min(row['pass_through'], 1.5):.0%} of the money it received"
     if code == "R3":

@@ -28,8 +28,8 @@ SIG = {s.code: s for s in SIGNALS}
 RED = {r.code: r for r in REDUCTIONS}
 KNOWN_CODES = set(SIGNAL_CODES) | set(REDUCTION_CODES)
 
-# Feature that drives each signal (R1 is special: fwd_share_24h / fwd_share_72h).
-SIGNAL_FEATURE = {"R1": "fwd_share_24h", "R2": "pass_through", "R3": "taint",
+# Feature that drives each signal (R1 is special: quick_out_share_24h / quick_out_share_72h).
+SIGNAL_FEATURE = {"R1": "quick_out_share_24h", "R2": "pass_through", "R3": "taint",
                   "R4": "account_age_days", "R5": "large_cp_banks", "R6": "exit_share",
                   "R7": "avg_in_amount", "R8": "in_from_fast_share"}
 
@@ -69,7 +69,7 @@ def row_with_points(target: float) -> dict:
 def mule_row() -> dict:
     """Every signal at full strength, no reduction pattern."""
     row = {SIGNAL_FEATURE[c]: feature_at(c, 1.0) for c in SIGNAL_CODES}
-    row["fwd_share_72h"] = 1.0
+    row["quick_out_share_72h"] = 1.0
     return row
 
 
@@ -85,7 +85,7 @@ def random_features() -> pd.DataFrame:
     df["n_large_out_dests"] = rng.integers(0, 60, n)
     df["avg_in_amount"] = rng.uniform(0, 30_000, n)
     df["pass_through"] = rng.uniform(0, 1.6, n)
-    for c in ("fwd_share_6h", "fwd_share_24h", "fwd_share_72h", "taint", "exit_share",
+    for c in ("fwd_share_6h", "quick_out_share_24h", "quick_out_share_72h", "taint", "exit_share",
               "salary_in_share", "in_from_fast_share"):
         df[c] = rng.uniform(0, 1, n)
     df["large_cp_banks"] = rng.integers(0, 6, n)
@@ -284,17 +284,17 @@ def test_disabled_accepts_none_and_empty():
 # --------------------------------------------------------------------------- #
 def test_r1_slow_credit():
     # nothing leaves within 24 h, everything within 72 h
-    out = score_accounts(make_features([{"fwd_share_24h": 0.0, "fwd_share_72h": 1.0}]))
+    out = score_accounts(make_features([{"quick_out_share_24h": 0.0, "quick_out_share_72h": 1.0}]))
     assert out["pts_R1"].iloc[0] == pytest.approx(SLOW_CREDIT * SIG["R1"].points, abs=0.01)
     assert 0 < SLOW_CREDIT < 1
 
 
 def test_r1_fast_beats_slow_and_takes_the_larger():
     f = make_features([
-        {"fwd_share_24h": 1.0, "fwd_share_72h": 1.0},
-        {"fwd_share_24h": 0.0, "fwd_share_72h": 1.0},
-        {"fwd_share_24h": 1.0, "fwd_share_72h": 0.0},   # impossible in data, but 24h must win
-        {"fwd_share_24h": 0.0, "fwd_share_72h": 0.0},
+        {"quick_out_share_24h": 1.0, "quick_out_share_72h": 1.0},
+        {"quick_out_share_24h": 0.0, "quick_out_share_72h": 1.0},
+        {"quick_out_share_24h": 1.0, "quick_out_share_72h": 0.0},   # impossible in data, but 24h must win
+        {"quick_out_share_24h": 0.0, "quick_out_share_72h": 0.0},
     ])
     p = score_accounts(f)["pts_R1"].tolist()
     assert p[0] == pytest.approx(SIG["R1"].points, abs=0.01)
@@ -409,7 +409,7 @@ def test_reason_codes_format_order_and_vocabulary(random_features):
 
 
 def test_reason_codes_strongest_first_on_constructed_row():
-    row = {"fwd_share_24h": feature_at("R1", 1.0),          # R1 = full points (largest)
+    row = {"quick_out_share_24h": feature_at("R1", 1.0),          # R1 = full points (largest)
            "taint": feature_at("R3", 0.4),                  # R3 = 0.4 * its points
            "in_from_fast_share": feature_at("R8", 1 / 3)}   # R8 = a third of its points
     out = score_accounts(make_features([row])).iloc[0]
