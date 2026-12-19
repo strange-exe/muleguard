@@ -60,7 +60,10 @@ the `accounts` and `transactions` tables. Ground truth lives in separate tables 
 ### Features (`muleguard/features.py`)
 
 - **How fast money leaves:** share of inflow forwarded within 6, 24 and 72 hours, by
-  first-in-first-out matching of outgoing to incoming rupees.
+  first-in-first-out matching of outgoing to incoming rupees (used for how long money
+  stayed). A second pair of shares matches each outgoing payment to the **newest**
+  incoming money instead, which answers "when money arrives, how soon does a matching
+  amount leave?" and still works when the account already holds an old balance.
 - **Link to reported fraud ("taint"):** a payment a victim reported arrives fully tainted;
   every later payment carries the sender's tainted share at that moment, processed in
   time order, so money that left before a tainted payment arrived stays clean.
@@ -76,7 +79,7 @@ is flagged at 50 or more; 70 or more is "high".
 
 | Code | Signal | Max points | Feature | From 0 points ... to full |
 |---|---|---|---|---|
-| R1 | Rapid pass-through | 30 | share forwarded in 24 h (72 h earns 70% credit) | 0.30 ... 0.80 |
+| R1 | Rapid pass-through | 30 | share of inflow followed out within 24 h, newest money first (72 h earns 70% credit) | 0.30 ... 0.80 |
 | R3 | Funds from reported fraud | 25 | taint | 0.05 ... 0.30 |
 | R8 | Fed by pass-through accounts | 15 | share of inflow from accounts that pass money on | 0.30 ... 0.80 |
 | R2 | Low retention | 10 | money out / money in | 0.70 ... 0.95 |
@@ -121,64 +124,79 @@ counterparties, e.g. a shop). Bridges are shown to the analyst as accounts to re
 ## Results
 
 Five worlds per scenario (seeds 101-105), threshold 50, mean ± standard deviation over
-seeds. Raw output: `docs/results/v2_harder_worlds/`.
+seeds. Raw output: `docs/results/v3_revised_scorecard/`.
 
 | Scenario | Method | Alerts | Precision | Recall | PR-AUC | Money-weighted recall | Rings caught |
 |---|---|---|---|---|---|---|---|
-| standard | **Scorecard** | 88.4 | 0.954 ± 0.027 | 0.870 ± 0.026 | 0.958 ± 0.018 | 0.940 | 91% |
-| | Scorecard without M3 | 94.6 | 0.892 ± 0.027 | 0.870 ± 0.026 | 0.920 ± 0.029 | 0.940 | 91% |
-| | Busiest accounts | 88.4 | 0.024 | 0.023 | 0.060 | 0.035 | 1% |
-| | Pass-through rule | 88.4 | 0.487 | 0.444 | 0.285 | 0.424 | 56% |
-| | Logistic regression | 88.4 | 0.998 | 0.910 | 0.989 | 0.951 | 94% |
-| | Gradient boosting | 88.4 | 1.000 | 0.913 | 0.997 | 0.943 | 93% |
-| hard | **Scorecard** | 82.2 | 0.947 ± 0.022 | 0.768 ± 0.025 | 0.905 ± 0.017 | 0.900 | 90% |
-| | Scorecard without M3 | 88.2 | 0.883 ± 0.025 | 0.768 ± 0.025 | 0.852 ± 0.013 | 0.900 | 90% |
-| | Busiest accounts | 82.2 | 0.005 | 0.004 | 0.071 | 0.019 | 0% |
-| | Pass-through rule | 82.2 | 0.239 | 0.193 | 0.146 | 0.202 | 23% |
-| | Logistic regression | 82.2 | 1.000 | 0.811 | 0.984 | 0.867 | 90% |
-| | Gradient boosting | 82.2 | 1.000 | 0.811 | 0.994 | 0.902 | 89% |
-| shifted | **Scorecard** | 111.2 | 0.958 ± 0.018 | 0.889 ± 0.031 | 0.965 ± 0.007 | 0.959 | 97% |
-| | Scorecard without M3 | 116.8 | 0.911 ± 0.017 | 0.889 ± 0.031 | 0.942 ± 0.009 | 0.959 | 97% |
-| | Busiest accounts | 111.2 | 0.116 | 0.109 | 0.115 | 0.234 | 1% |
-| | Pass-through rule | 111.2 | 0.552 | 0.513 | 0.360 | 0.538 | 64% |
-| | Logistic regression | 111.2 | 1.000 | 0.929 | 0.996 | 0.962 | 97% |
-| | Gradient boosting | 111.2 | 1.000 | 0.929 | 1.000 | 0.961 | 97% |
+| standard | **Scorecard** | 97.0 | 0.946 ± 0.025 | 0.949 ± 0.021 | 0.979 ± 0.011 | 0.983 | 99% |
+| | Scorecard without M3 | 103.2 | 0.890 ± 0.025 | 0.949 ± 0.021 | 0.967 ± 0.015 | 0.983 | 99% |
+| | Busiest accounts | 97.0 | 0.039 | 0.039 | 0.060 | 0.092 | 1% |
+| | Pass-through rule | 97.0 | 0.456 | 0.457 | 0.285 | 0.443 | 57% |
+| | Logistic regression | 97.0 | 0.971 | 0.975 | 0.994 | 0.989 | 99% |
+| | Gradient boosting | 97.0 | 0.983 | 0.986 | 0.999 | 0.995 | 100% |
+| hard | **Scorecard** | 93.4 | 0.932 ± 0.040 | 0.858 ± 0.025 | 0.933 ± 0.014 | 0.954 | 93% |
+| | Scorecard without M3 | 99.4 | 0.876 ± 0.041 | 0.858 ± 0.025 | 0.905 ± 0.017 | 0.954 | 93% |
+| | Busiest accounts | 93.4 | 0.029 | 0.026 | 0.071 | 0.068 | 0% |
+| | Pass-through rule | 93.4 | 0.222 | 0.203 | 0.146 | 0.236 | 23% |
+| | Logistic regression | 93.4 | 0.979 | 0.902 | 0.987 | 0.939 | 96% |
+| | Gradient boosting | 93.4 | 0.985 | 0.907 | 0.994 | 0.949 | 96% |
+| shifted | **Scorecard** | 120.0 | 0.945 ± 0.008 | 0.948 ± 0.020 | 0.978 ± 0.011 | 0.987 | 100% |
+| | Scorecard without M3 | 125.6 | 0.903 ± 0.018 | 0.948 ± 0.020 | 0.970 ± 0.013 | 0.987 | 100% |
+| | Busiest accounts | 120.0 | 0.135 | 0.135 | 0.115 | 0.258 | 3% |
+| | Pass-through rule | 120.0 | 0.529 | 0.530 | 0.360 | 0.563 | 67% |
+| | Logistic regression | 120.0 | 0.986 | 0.988 | 0.997 | 0.993 | 100% |
+| | Gradient boosting | 120.0 | 0.983 | 0.985 | 0.999 | 0.992 | 100% |
 
 "Scorecard without M3" is judged at its own alert count at threshold 50.
 
 ### What the results say
 
-- **The trained models are more accurate than the scorecard on this data**: about 5
-  points of precision and 4 of recall, and a clearly higher PR-AUC (0.99 against 0.91 on
-  `hard`). We do not claim otherwise.
+- **The trained models are still more accurate than the scorecard on this data**: about
+  3 to 5 points of precision and 3 to 5 of recall, and a higher PR-AUC (0.99 against 0.93
+  on `hard`). We do not claim otherwise.
 - **That comparison flatters the models.** They are trained on labelled worlds from the
   same simulator they are tested on. A bank has few confirmed mule labels and no
   simulator. The scorecard needs no labels, and every point of every score can be traced
   to one number an analyst can check.
 - **The scorecard is far ahead of the simple baselines**: the single pass-through rule
-  reaches 0.24-0.55 precision at the same alert count.
-- **The salary assumption (M3) is worth about 6 points of precision** in every scenario
+  reaches 0.22-0.53 precision at the same alert count.
+- **The salary assumption (M3) is worth 4 to 6 points of precision** in every scenario
   and no recall.
+
+### How the results got here (three stages, all kept)
+
+| Stage | What changed | Scorecard precision / recall: standard, hard, shifted |
+|---|---|---|
+| v1 `docs/results/v1_original_worlds/` | First benchmark | 1.000 / 0.942, 1.000 / 0.871, 1.000 / 0.971 |
+| v2 `docs/results/v2_harder_worlds/` | Data made harder, scorecard frozen | 0.954 / 0.870, 0.947 / 0.768, 0.958 / 0.889 |
+| v3 `docs/results/v3_revised_scorecard/` | R1 and R8 read newest-first shares | 0.946 / 0.949, 0.932 / 0.858, 0.945 / 0.948 |
+
+The v3 change came from an error analysis on `standard` seeds 1-5: the missed mules were
+mostly rented and camouflaged accounts that already held a salary balance. First-in-
+first-out matching paired their outgoing mule money with the old salary, so the money
+looked as if it had stayed for weeks. Matching each outgoing payment to the newest
+incoming money instead recovers them. No points, ramps or thresholds were changed.
 
 ### Which signals matter (ablation on `standard`, seeds 101-105)
 
 | Switched off | Precision | Recall | Change in recall |
 |---|---|---|---|
-| nothing | 0.954 | 0.870 | |
-| R1 rapid pass-through | 1.000 | 0.582 | -0.289 |
-| R3 reported-fraud taint | 0.949 | 0.683 | -0.188 |
-| R2 low retention | 0.995 | 0.805 | -0.066 |
-| R8 fed by pass-through accounts | 0.959 | 0.806 | -0.065 |
-| R7 large incoming payments | 0.983 | 0.834 | -0.037 |
-| R5 cross-bank spread | 0.985 | 0.841 | -0.029 |
-| R6 exit as cash or off-ramp | 0.953 | 0.845 | -0.026 |
-| R4 new account | 0.972 | 0.847 | -0.024 |
-| M3 salary-funded | 0.892 | 0.870 | 0.000 |
-| M0, M1 or M2 | 0.954 | 0.870 | 0.000 |
+| nothing | 0.946 | 0.949 | |
+| R1 rapid pass-through | 1.000 | 0.594 | -0.356 |
+| R3 reported-fraud taint | 0.940 | 0.804 | -0.145 |
+| R8 fed by pass-through accounts | 0.949 | 0.876 | -0.073 |
+| R2 low retention | 0.994 | 0.904 | -0.045 |
+| R7 large incoming payments | 0.966 | 0.912 | -0.037 |
+| R5 cross-bank spread | 0.984 | 0.916 | -0.033 |
+| R6 exit as cash or off-ramp | 0.944 | 0.927 | -0.022 |
+| R4 new account | 0.962 | 0.937 | -0.013 |
+| M3 salary-funded | 0.890 | 0.949 | 0.000 |
+| M1 retail hub | 0.940 | 0.949 | 0.000 |
+| M0 or M2 | 0.946 | 0.949 | 0.000 |
 
-M0, M1 and M2 change nothing at threshold 50 in these worlds: shops and payroll accounts
-already score below 50 without them. They are kept as documented safeguards, not because
-this data shows they are needed.
+M0 and M2 change nothing at threshold 50 in these worlds, and M1 very little: shops and
+payroll accounts already score below 50 without them. They are kept as documented
+safeguards, not because this data shows they are needed.
 
 ### Sensitivity to the reporting rate (`standard`)
 
@@ -187,28 +205,30 @@ official figure.
 
 | Assumed reporting rate | Precision | Recall | Money-weighted recall |
 |---|---|---|---|
-| 10% | 0.948 | 0.758 ± 0.034 | 0.856 |
-| 20% | 0.951 | 0.814 ± 0.033 | 0.893 |
-| 35% | 0.954 | 0.870 ± 0.026 | 0.940 |
-| 50% | 0.956 | 0.914 ± 0.025 | 0.973 |
-| 60% | 0.957 | 0.918 ± 0.026 | 0.978 |
+| 10% | 0.941 | 0.869 ± 0.024 | 0.925 |
+| 20% | 0.943 | 0.905 ± 0.025 | 0.946 |
+| 35% | 0.946 | 0.949 ± 0.021 | 0.983 |
+| 50% | 0.947 | 0.964 ± 0.017 | 0.991 |
+| 60% | 0.947 | 0.973 ± 0.019 | 0.995 |
 
 ### Why recall is lower on `hard` (one factor changed at a time)
 
 | Variant of `standard` | Recall | Change |
 |---|---|---|
-| standard | 0.870 ± 0.026 | |
-| only the ring mix of `hard` | 0.806 ± 0.037 | -0.065 |
-| only the reporting rate of `hard` (20%) | 0.814 ± 0.033 | -0.056 |
-| all `hard` settings | 0.768 ± 0.025 | -0.102 |
+| standard | 0.949 ± 0.021 | |
+| only the ring mix of `hard` | 0.887 ± 0.027 | -0.062 |
+| only the reporting rate of `hard` (20%) | 0.905 ± 0.025 | -0.045 |
+| only the salaried-mule share of `hard` | 0.924 ± 0.050 | -0.026 |
+| all `hard` settings | 0.858 ± 0.025 | -0.091 |
 
-The other single-setting variants (look-alike shares, salaried mules, slow hops, new
-account share, disputes) move recall by between -0.008 and +0.026, which is inside the
-seed-to-seed spread: changing any setting re-draws the random world, so differences that
-small are noise. The original plan's hypothesis that slow rings explain the drop is **not
-supported**: slow rings are caught at 0.99 recall on `standard`. The weak spots are
-camouflaged and rented mules, the ones with an ordinary salaried history (recall 0.55 and
-0.60 on `standard`), and small rings under all `hard` settings (0.48).
+The ring mix and the reporting rate are the two effects clearly larger than the
+seed-to-seed spread. The salaried-mule share is borderline, and the remaining
+single-setting variants (look-alike shares, slow hops, new-account share, disputes) move
+recall by between -0.016 and +0.003, which is noise: changing any setting re-draws the
+random world. The original plan's hypothesis that slow rings explain the drop is **not
+supported**: slow rings are caught at 1.00 recall on `standard`. The weakest kinds are
+small rings under all `hard` settings (0.45), then camouflaged and rented mules (0.80 and
+0.88 on `standard`, up from 0.55 and 0.60 before the v3 change).
 
 ## Honest limitations
 
@@ -221,8 +241,13 @@ camouflaged and rented mules, the ones with an ordinary salaried history (recall
   salary-funded. We then added savings-circle organisers, personal-account traders,
   one-off large pass-throughs, disputes against honest payees, mules with salaries and
   mules that hold part of the money longer. This change was made **after seeing held-out
-  results**. Its difficulty was checked on `standard` seeds 1-5 only, and the scorecard
-  was **not retuned** afterwards: its values are those chosen on the easier worlds.
+  results**. Its difficulty was checked on `standard` seeds 1-5 only.
+- **One detector change was also made after seeing held-out results.** R1 and R8 were
+  switched to newest-first matching (stage v3 above). The change was chosen from an error
+  analysis on `standard` seeds 1-5 only, and no points, ramps or thresholds were touched,
+  but we had already seen `hard` and `shifted` numbers, so those two scenarios are no
+  longer clean held-out tests. The numbers before the change are kept in
+  `docs/results/v2_harder_worlds/`.
 - **Not privacy-preserving.** The prototype assumes one shared view of all banks'
   transactions. A real deployment would need privacy-preserving data sharing, which today
   exists as research pilots.
@@ -243,8 +268,8 @@ camouflaged and rented mules, the ones with an ordinary salaried history (recall
 | `muleguard/evaluate.py` | Ring finding, metrics, baselines, experiments |
 | `muleguard/pipeline.py`, `__main__.py` | One-call pipeline and command line |
 | `app.py`, `dashboard/graph.py` | Streamlit dashboard |
-| `tests/` | 202 tests |
-| `docs/results/` | Benchmark output, before and after the data was made harder |
+| `tests/` | 205 tests |
+| `docs/results/` | Benchmark output for all three stages (v1, v2, v3) |
 
 ## Team
 
