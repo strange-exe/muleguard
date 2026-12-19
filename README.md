@@ -32,7 +32,15 @@ python3.12 -m venv .venv
 ```
 
 ```bash
-.venv/bin/python -m pytest -q
+.venv/bin/ruff check .
+```
+
+```bash
+.venv/bin/mypy
+```
+
+```bash
+.venv/bin/pytest
 ```
 
 ```bash
@@ -288,7 +296,7 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 | `muleguard/evaluate.py` | Ring finding, metrics, baselines, experiments |
 | `muleguard/pipeline.py`, `__main__.py` | One-call pipeline and command line |
 | `app.py`, `dashboard/graph.py`, `dashboard/story.py` | Streamlit dashboard: charts, and the plain-language ring summary |
-| `tests/` | Automated tests, run with lint on every push (`.github/workflows/tests.yml`) |
+| `tests/` | Automated tests. Lint (`ruff`), a type check (`mypy`) and the tests run on every push to `main`, on Python 3.12 and 3.13; the run fails if the tests exercise less than 95% of the code (`.github/workflows/tests.yml`) |
 | `docs/results/` | Benchmark output for all three stages (v1, v2, v3); the `.txt` files are the saved console output of the two commands above |
 
 ## Team

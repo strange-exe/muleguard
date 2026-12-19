@@ -45,7 +45,8 @@ def ring_story(transactions: pd.DataFrame, accounts: pd.DataFrame, scored: pd.Da
     banks = sorted(accounts.loc[accounts["account_id"].isin(group), "bank"]
                    .astype(str).str.replace("BANK_", "").unique())
     lines = []
-    who = f"**Who.** {_plural(len(flagged_ids), 'flagged account')} at {_plural(len(banks), 'bank')} ({', '.join(banks)})"
+    who = (f"**Who.** {_plural(len(flagged_ids), 'flagged account')} at "
+           f"{_plural(len(banks), 'bank')} ({', '.join(banks)})")
     if bridge_ids:
         who += (f", linked through {_plural(len(bridge_ids), 'unflagged go-between account')} "
                 "that should be reviewed")
@@ -79,8 +80,8 @@ def ring_story(transactions: pd.DataFrame, accounts: pd.DataFrame, scored: pd.Da
     if not active.empty:
         first, last = active["timestamp"].min(), active["timestamp"].max()
         days = (last.normalize() - first.normalize()).days + 1
-        lines.append(f"**When.** This activity ran from {first:%d %b} to {last:%d %b} "
-                     f"({_plural(days, 'day')}).")
+        lines.append("**When.** Transfers inside the group and its cash or crypto exits ran from "
+                     f"{first:%d %b} to {last:%d %b} ({_plural(days, 'day')}).")
 
     codes = Counter(c.strip() for cell in scored.loc[list(flagged_ids), "reason_codes"].astype(str)
                     for c in cell.replace(";", ",").split(",") if c.strip() in _SIGNAL_NAME)

@@ -179,6 +179,11 @@ def _packed_layout(g: nx.Graph) -> dict:
     return pos
 
 
+# Ring accounts further than this many hops from the first receivers share the last
+# ring column, so a very long chain cannot squeeze the columns into slivers.
+MAX_HOPS = 5
+
+
 def _flow_layout(nodes: set[str], edges: pd.DataFrame,
                  core: set[str]) -> tuple[dict, list[tuple[float, str]], int]:
     """Left-to-right "follow the money" layout for one ring.
@@ -199,25 +204,25 @@ def _flow_layout(nodes: set[str], edges: pd.DataFrame,
 
     dg = nx.DiGraph()
     dg.add_nodes_from(core)
-    dg.add_edges_from((s, d) for s, d in zip(edges["src"], edges["dst"]) if s in core and d in core)
-    entry = {d for s, d in zip(edges["src"], edges["dst"]) if s in senders and d in core}
+    dg.add_edges_from((s, d) for s, d in zip(edges["src"], edges["dst"], strict=True) if s in core and d in core)
+    entry = {d for s, d in zip(edges["src"], edges["dst"], strict=True) if s in senders and d in core}
     if not entry:
         entry = {n for n in core if dg.in_degree(n) == 0} or set(core)
-    hops = {}
+    hops: dict[str, int] = {}
     for start in sorted(entry):
         for n, h in nx.single_source_shortest_path_length(dg, start).items():
             hops[n] = min(h, hops.get(n, h))
-    max_hop = min(max(hops.values(), default=0), 3)
-    col = {n: 0 for n in senders}
-    col.update({n: 1 + min(hops.get(n, 0), 3) for n in core})
+    max_hop = min(max(hops.values(), default=0), MAX_HOPS)
+    col = dict.fromkeys(senders, 0)
+    col.update({n: 1 + min(hops.get(n, 0), MAX_HOPS) for n in core})
     last = 2 + max_hop
-    col.update({n: last for n in receivers})
+    col.update(dict.fromkeys(receivers, last))
 
     money = (edges.groupby("src")["amount"].sum()
              .add(edges.groupby("dst")["amount"].sum(), fill_value=0.0))
     und = nx.Graph()
     und.add_nodes_from(nodes)
-    und.add_edges_from(zip(edges["src"], edges["dst"]))
+    und.add_edges_from(zip(edges["src"], edges["dst"], strict=True))
     by_col: dict[int, list[str]] = {}
     for n in sorted(nodes):
         by_col.setdefault(col[n], []).append(n)
@@ -247,10 +252,10 @@ def _flow_layout(nodes: set[str], edges: pd.DataFrame,
 
     heads = []
     if senders:
-        heads.append((0.0, "<b>MONEY IN</b><br>accounts that paid the ring"))
+        heads.append((0.0, "<b>MONEY IN</b><br>who paid the ring"))
     heads.append((1 + max_hop / 2, "<b>SUSPECTED RING</b><br>money moves left to right"))
     if receivers:
-        heads.append((float(last), "<b>MONEY OUT</b><br>cash, crypto, onward payments"))
+        heads.append((float(last), "<b>MONEY OUT</b><br>where it went"))
     return pos, heads, tallest
 
 
@@ -349,7 +354,7 @@ def build_network(
     else:
         g = nx.Graph()
         g.add_nodes_from(nodes_set)
-        g.add_edges_from(zip(edges["src"], edges["dst"]))
+        g.add_edges_from(zip(edges["src"], edges["dst"], strict=True))
         pos = _packed_layout(g)
 
     # Money each account handled over the whole period (drives node size and hover).
@@ -402,7 +407,7 @@ def build_network(
     for (kind, w), grp in edges.groupby(["kind", "width"]):
         _, colour, dash = EDGE_STYLE[kind]
         xs, ys = [], []
-        for s, d in zip(grp["src"], grp["dst"]):
+        for s, d in zip(grp["src"], grp["dst"], strict=True):
             xs += [nidx.at[s, "x"], nidx.at[d, "x"], None]
             ys += [nidx.at[s, "y"], nidx.at[d, "y"], None]
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", opacity=1.0 if kind == "transfer" else 0.75,
@@ -416,11 +421,11 @@ def build_network(
              + (f"<br>{int(rep)} reported as fraud by the sender" if rep else "")
              + ("<br>Leaves the banking system here" if k == "exit" else "")
              for s, d, amt, n, rep, k in zip(edges["src"], edges["dst"], edges["amount"],
-                                             edges["n"], edges["reported"], edges["kind"])]
+                                             edges["n"], edges["reported"], edges["kind"], strict=True)]
     fig.add_trace(go.Scatter(x=mx, y=my, mode="markers", marker=dict(size=8, opacity=0),
                              text=etext, hoverinfo="text", showlegend=False))
     if len(edges) <= 350:   # arrowheads show direction of money; skipped when too dense
-        for s, d, k in zip(edges["src"], edges["dst"], edges["kind"]):
+        for s, d, k in zip(edges["src"], edges["dst"], edges["kind"], strict=True):
             x0, y0, x1, y1 = nidx.at[s, "x"], nidx.at[s, "y"], nidx.at[d, "x"], nidx.at[d, "y"]
             fig.add_annotation(x=x0 + 0.62 * (x1 - x0), y=y0 + 0.62 * (y1 - y0),
                                ax=x0 + 0.5 * (x1 - x0), ay=y0 + 0.5 * (y1 - y0),
@@ -484,10 +489,10 @@ def build_network(
     fig.update_xaxes(visible=False)
     if focus:
         last_x = max(x for x, _ in pos.values())
-        fig.update_xaxes(range=[-0.45, last_x + 0.45])
+        fig.update_xaxes(range=[-0.55, last_x + 0.55])
         fig.update_yaxes(visible=False)
-        for x, text in heads:
-            fig.add_annotation(x=x, y=1.0, xref="x", yref="paper", yanchor="bottom", text=text,
+        for x, head in heads:
+            fig.add_annotation(x=x, y=1.0, xref="x", yref="paper", yanchor="bottom", text=head,
                                showarrow=False, font=dict(size=12, color=MUTED_COLOR), align="center")
         _base_layout(fig, int(min(900, max(520, 380 + 16 * tallest))))
         fig.update_layout(hovermode="closest",

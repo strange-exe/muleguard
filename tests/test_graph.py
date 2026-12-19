@@ -116,3 +116,40 @@ def test_ring_story_small_cases():
     assert "No cash or crypto exit seen" in text
     assert "rapid pass-through (2 of 2)" in text
     assert ring_story(tx, accounts, scored, [], []) == []
+
+
+def test_nothing_flagged_gives_a_message_not_a_crash(bundle):
+    world, scored, members, _ = bundle
+    none = members.iloc[0:0]
+    res = graph.build_network(scored, world.transactions, world.accounts, none, threshold=101)
+    assert res.nodes.empty and res.edges.empty
+    assert "No accounts are flagged" in res.fig.layout.annotations[0].text
+
+
+def test_node_budget_is_respected_and_explained(bundle):
+    world, scored, members, summary = bundle
+    res = graph.build_network(scored, world.transactions, world.accounts, members,
+                              DEFAULT_THRESHOLD, max_nodes=40)
+    assert len(res.nodes) <= 40
+    assert "highest scores" in res.note
+    cid = int(summary.sort_values("n_accounts")["cluster_id"].iloc[-1])
+    tight = graph.build_network(scored, world.transactions, world.accounts, members,
+                                DEFAULT_THRESHOLD, cid, max_nodes=25)
+    assert len(tight.nodes) <= max(25, int(summary["n_accounts"].max()) + 5)
+
+
+@pytest.mark.parametrize("scenario,seed", [("hard", 7), ("shifted", 7), ("standard", 3)])
+def test_every_ring_can_be_drawn_and_described(scenario, seed):
+    """No ring in other worlds breaks the picture or the summary (deep chains, crypto exits)."""
+    world = generate_world(scenario, seed)
+    scored = score_accounts(compute_features(world.accounts, world.transactions))
+    members, summary = find_rings(scored, world.transactions, DEFAULT_THRESHOLD,
+                                  accounts=world.accounts)
+    assert len(summary) > 0
+    for cid in summary["cluster_id"]:
+        res = graph.build_network(scored, world.transactions, world.accounts, members,
+                                  DEFAULT_THRESHOLD, int(cid))
+        flagged, bridges = _ring(members, cid)
+        assert set(flagged) | set(bridges) <= set(res.nodes["node"])
+        lines = ring_story(world.transactions, world.accounts, scored, flagged, bridges)
+        assert len(lines) >= 5 and all(line.endswith(".") for line in lines)

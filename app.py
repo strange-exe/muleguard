@@ -182,9 +182,9 @@ def table_view(df: pd.DataFrame, label: str = "View as table") -> None:
 with tab_net:
     st.subheader("Network of flagged accounts")
     if ring_summary.empty:
-        options = ["All flagged"]
+        options: list[str | int] = ["All flagged"]
     else:
-        options = ["All flagged"] + [int(c) for c in ring_summary["cluster_id"]]
+        options = ["All flagged", *(int(c) for c in ring_summary["cluster_id"])]
     sizes = ring_summary.set_index("cluster_id")["n_accounts"].to_dict() if len(ring_summary) else {}
     choice = st.selectbox("Focus", options, key="net_focus",
                           format_func=lambda c: c if c == "All flagged"
@@ -305,8 +305,12 @@ with tab_rings:
                     "Moved inside the ring", help="Rupees transferred between ring members."),
                 "exit_amount": st.column_config.TextColumn(
                     "Left as cash or crypto", help="ATM withdrawals and crypto purchases by members."),
-                "first_seen": st.column_config.DatetimeColumn("First activity", format="D MMM"),
-                "last_seen": st.column_config.DatetimeColumn("Last activity", format="D MMM"),
+                "first_seen": st.column_config.DatetimeColumn(
+                    "First activity", format="D MMM",
+                    help="First transaction of any kind by a member, ordinary payments included."),
+                "last_seen": st.column_config.DatetimeColumn(
+                    "Last activity", format="D MMM",
+                    help="Last transaction of any kind by a member, ordinary payments included."),
             })
         rid = st.selectbox("Ring", [int(c) for c in ring_summary["cluster_id"]], key="ring_pick",
                            format_func=lambda c: f"Ring {c} ({sizes.get(c, '?')} flagged accounts)")

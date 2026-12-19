@@ -4,6 +4,11 @@ headless = true
 [browser]
 gatherUsageStats = false
 
+# Hides the settings menu: the charts are drawn for the dark theme only, so the
+# page must not be switched to light from the menu.
+[client]
+toolbarMode = "minimal"
+
 # Dark theme. backgroundColor must match SURFACE in dashboard/graph.py, because
 # the charts paint their own background in that colour.
 [theme]
