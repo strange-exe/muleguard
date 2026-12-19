@@ -45,14 +45,17 @@ BURST_WINDOW_H = 48.0
 # Pass-through is clipped so a few huge outflows (opening balance we cannot see)
 # do not dominate the scale.
 PASS_THROUGH_CAP = 1.5
-# External ids starting with this prefix are employers paying salaries. ASSUMPTION: a
-# real bank can recognise salary credits (corporate sender, "SALARY" narration); the
-# simulator encodes that knowledge in the counterparty id.
+# External ids starting with this prefix are employers paying salaries.
+# STATED DATA ASSUMPTION (used only by `salary_in_share`, i.e. reduction M3): the bank can
+# tell that a credit is a salary, as real banks can from the corporate sender or a
+# "SALARY" narration. The simulator encodes that knowledge in the counterparty id. The
+# README reports results with M3 switched off, so the cost of dropping this assumption
+# is visible.
 SALARY_SOURCE_PREFIX = "EXT_EMPLOYER_"
-# An in-network account counts as a payroll (bulk salary payer) when it is funded
-# mostly by employers and pays at least this many people Rs 5,000 or more.
+# An in-network account counts as a payroll (bulk payer) from BEHAVIOUR alone: it is
+# funded by at most this many sources and pays at least this many people Rs 5,000+.
 BULK_PAYER_MIN_PAYEES = 10
-BULK_PAYER_MIN_EMPLOYER_SHARE = 0.8
+BULK_PAYER_MAX_FUNDERS = 2
 # A sender counts as a pass-through account for `in_from_fast_share` when it
 # forwards at least this share within 72 h and pays out at least this share of inflow.
 FAST_SENDER_FWD72 = 0.6
@@ -290,13 +293,12 @@ def _inflow_share_from(tx: pd.DataFrame, ids: pd.Index, total_in: np.ndarray,
     return np.clip(_safe_div(got, total_in), 0, 1)
 
 
-def _payroll_mask(tx: pd.DataFrame, ids: pd.Index, total_in: np.ndarray,
-                  n_large_out: pd.Series) -> np.ndarray:
-    """In-network bulk salary payers: funded >= 80% by employers and paying
-    >= 10 people Rs 5,000 or more."""
-    from_employer = tx["src"].str.startswith(SALARY_SOURCE_PREFIX)
-    emp_share = _inflow_share_from(tx, ids, total_in, from_employer)
-    return (emp_share >= BULK_PAYER_MIN_EMPLOYER_SHARE) \
+def _payroll_mask(n_in_sources: np.ndarray, n_large_out: pd.Series) -> np.ndarray:
+    """In-network bulk payers, recognised by behaviour only: one or two funding
+    sources and at least 10 people paid Rs 5,000 or more. No counterparty names
+    are read here, so the chain signal (R8) does not depend on the salary
+    assumption."""
+    return (n_in_sources <= BULK_PAYER_MAX_FUNDERS) \
         & (n_large_out.to_numpy() >= BULK_PAYER_MIN_PAYEES)
 
 
@@ -399,7 +401,7 @@ def compute_features(
     feats["account_age_days"] = ((as_of - opened) / pd.Timedelta(days=1)).clip(lower=0)
     feats["active_days"] = _active_days(tx, ids)
     feats["n_large_out_dests"] = _large_out_dests(tx, ids)
-    is_payroll = _payroll_mask(tx, ids, total_in, feats["n_large_out_dests"])
+    is_payroll = _payroll_mask(feats["n_in_sources"].to_numpy(), feats["n_large_out_dests"])
     feats["salary_in_share"] = _salary_in_share(tx, ids, total_in, is_payroll)
     feats["in_from_fast_share"] = _in_from_fast_share(
         tx, ids, total_in, feats["fwd_share_72h"].to_numpy(),
