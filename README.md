@@ -367,5 +367,5 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 ## Team
 
 Abhinesh ([strange-exe](https://github.com/strange-exe)) and Deepanshi
-([deepanshi-code](https://github.com/deepanshi-code)), Graphic Era. Built for HACKDAY 2.0
-as an educational project.
+([deepanshi-code](https://github.com/deepanshi-code)). Built for HACKDAY 2.0 as an
+educational project.
