@@ -61,6 +61,32 @@ python3.12 -m venv .venv
 
 On Windows use `py -3.12 -m venv .venv` and `.\.venv\Scripts\python.exe`.
 
+## What you can do with it
+
+The dashboard is the detector with a screen on top, not a report on one data set.
+
+| Action | Where | What it shows |
+|---|---|---|
+| Score your own data | Sidebar, Data: "Your own CSV files" | Upload an accounts file (`account_id, bank, opened_at`) and a transactions file (`timestamp, src, dst, amount`; optional `channel`, `reported`, `txn_id`). The same code scores them. No fraud labels are needed or read. Bad rows are dropped and counted on screen, never silently (`muleguard/ingest.py`). An example pair of files is offered in the sidebar. |
+| Replay the period | Timeline tab | The detector is re-run at the end of each day on the data up to that day, so you see when each alert would first have been raised and how much of each ring's cash-out was still ahead (`muleguard/replay.py`). |
+| Hand a case on | Rings tab, "Download case file" | One document per ring: accounts, reasons, money in, transfers, exits, and the banks that need to see it (`dashboard/casefile.py`). |
+| Grade it | Evaluation tab, simulated data only | Precision, recall and baselines against the simulator's ground truth. |
+
+Conventions the detector relies on when the data is not ours: a cash withdrawal has channel
+`ATM`, a crypto purchase has channel `CRYPTO`, and `reported` marks a payment the sender
+reported as fraud. Without those columns the matching signals stay at zero and the others
+still work. The salary reduction (M3) recognises employers by the simulator's `EXT_EMPLOYER_`
+id prefix, so on other data only in-network payroll accounts are recognised.
+**The detector has never been run on real bank data**; the upload path shows that it runs
+on data it did not generate, not that it is accurate there. Do not upload real customer
+data to the public demo.
+
+On the replay: a ring counts as raised at the end of the day its second account is flagged.
+On `standard` seed 42 that leaves 95% of the 14 rings' cash and crypto exits still ahead
+(one world, not a benchmark). This is an upper bound on what could be stopped: it assumes
+the alert is acted on at once, and it depends on how fast we made the simulated rings cash
+out, which is our own assumption.
+
 ## How it works
 
 ```
@@ -294,6 +320,14 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
   but we had already seen `hard` and `shifted` numbers, so those two scenarios are no
   longer clean held-out tests. The numbers before the change are kept in
   `docs/results/v2_harder_worlds/`.
+- **One loophole was closed after a code review, not after any benchmark.** An account
+  with one or two funders that pays ten or more people Rs 5,000+ is treated as payroll, and
+  money from payroll counts as salary. A ring could copy that shape with one hub paying ten
+  mules, which cut each mule's score by 60%. An account whose own inflow is linked to
+  reported fraud is now never treated as payroll. On all 60 benchmark worlds (seeds 101-120,
+  three scenarios) this changes no account's score, so every published figure stands. **The
+  same trick still works when no victim has reported a payment**: that ring's mules score
+  about 24 in our test and are missed.
 - **Not privacy-preserving.** The prototype assumes one shared view of all banks'
   transactions. A real deployment would need privacy-preserving data sharing, which today
   exists as research pilots.
@@ -324,7 +358,9 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 | `muleguard/scoring.py` | Scorecard and plain-English reasons |
 | `muleguard/evaluate.py` | Ring finding, metrics, baselines, experiments |
 | `muleguard/pipeline.py`, `__main__.py` | One-call pipeline and command line |
-| `app.py`, `dashboard/graph.py`, `dashboard/story.py` | Streamlit dashboard: charts, and the plain-language ring summary |
+| `muleguard/ingest.py` | Checks and cleans uploaded CSV files |
+| `muleguard/replay.py` | Day-by-day replay and ring lead time |
+| `app.py`, `dashboard/graph.py`, `dashboard/story.py`, `dashboard/casefile.py` | Streamlit dashboard: charts, the plain-language ring summary and the case file |
 | `tests/` | Automated tests. Lint (`ruff`), a type check (`mypy`) and the tests run on every push to `main`, on Python 3.12 and 3.13; the run fails if the tests exercise less than 95% of the code (`.github/workflows/tests.yml`) |
 | `docs/results/` | Benchmark output for all three stages (v1, v2, v3); the `.txt` files are the saved console output of the two commands above |
 

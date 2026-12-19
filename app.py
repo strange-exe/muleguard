@@ -2,8 +2,9 @@
 
 Run with:  streamlit run app.py
 
-Layout: a sidebar of controls and five tabs (Network, Alerts, Rings, Evaluation,
-Data). Honesty rules built into the page:
+Layout: a sidebar of controls and six tabs (Network, Alerts, Rings, Timeline,
+Evaluation, Data). The data is either a simulated world or two CSV files the
+user uploads; the detector code path is the same. Honesty rules built into the page:
 * a SIMULATION banner is always at the top;
 * the detector's views (Network, Alerts, Rings, Data) never touch ground-truth
   labels; labels are only read when the "Reveal ground truth" toggle is on, and
@@ -12,10 +13,14 @@ Data). Honesty rules built into the page:
 
 from __future__ import annotations
 
+import io
+from types import SimpleNamespace
+
 import pandas as pd
 import streamlit as st
 
 from dashboard import graph
+from dashboard.casefile import case_file
 from dashboard.story import ring_story
 from muleguard.evaluate import (
     TRAIN_SCENARIO,
@@ -27,6 +32,8 @@ from muleguard.evaluate import (
 )
 from muleguard.features import compute_features
 from muleguard.generator import generate_world
+from muleguard.ingest import InputError, prepare_inputs
+from muleguard.replay import replay, ring_lead
 from muleguard.scoring import (
     DEFAULT_THRESHOLD,
     REDUCTIONS,
@@ -94,6 +101,30 @@ def evaluation_view(scenario: str, seed: int, threshold: float, with_ml: bool) -
             "labels": world.labels}
 
 
+@st.cache_data(show_spinner="Checking the files and scoring accounts...", max_entries=3)
+def load_upload(accounts_csv: bytes, transactions_csv: bytes) -> dict:
+    """Score a user's own CSV files. There are no labels here at all."""
+    acc, tx, notes = prepare_inputs(pd.read_csv(io.BytesIO(accounts_csv), dtype=str),
+                                    pd.read_csv(io.BytesIO(transactions_csv), dtype=str))
+    features = compute_features(acc, tx)
+    return {"world": SimpleNamespace(accounts=acc, transactions=tx), "features": features,
+            "scored": score_accounts(features), "notes": notes}
+
+
+@st.cache_data(show_spinner="Replaying the period day by day...", max_entries=6)
+def replay_view(_accounts: pd.DataFrame, _transactions: pd.DataFrame, key: str,
+                threshold: float) -> tuple[pd.DataFrame, pd.Series]:
+    """Detector side only. `key` names the data set so the cache can tell worlds apart."""
+    return replay(_accounts, _transactions, threshold)
+
+
+@st.cache_data(show_spinner=False)
+def sample_files() -> tuple[bytes, bytes]:
+    """A small labelled-free example in the upload format (a simulated world, labels removed)."""
+    w = generate_world("standard", 7)
+    return (w.accounts.to_csv(index=False).encode(), w.transactions.to_csv(index=False).encode())
+
+
 # --------------------------------------------------------------------------- #
 # Sidebar
 # --------------------------------------------------------------------------- #
@@ -104,27 +135,86 @@ st.caption("An explainable scorecard that scores every account, gives reason cod
 
 with st.sidebar:
     st.header("Controls")
+    source = st.radio("Data", ["Simulated world", "Your own CSV files"], key="source",
+                      help="Simulated: a synthetic world we can grade. Your own: upload two CSV "
+                           "files and the same detector scores them. No fraud labels are needed.")
+    uploaded = source == "Your own CSV files"
+    acc_bytes = tx_bytes = None
+    acc_name = tx_name = ""
+    if uploaded:
+        up_acc = st.file_uploader("Accounts CSV", type="csv", key="up_acc",
+                                  help="Columns: account_id, bank, opened_at")
+        up_tx = st.file_uploader("Transactions CSV", type="csv", key="up_tx",
+                                 help="Columns: timestamp, src, dst, amount. Optional: channel "
+                                      "(ATM and CRYPTO mark exits), reported (true/false), txn_id.")
+        s_acc, s_tx = sample_files()
+        if up_acc is not None and up_tx is not None:
+            acc_bytes, tx_bytes = up_acc.getvalue(), up_tx.getvalue()
+            acc_name, tx_name = up_acc.name, up_tx.name
+        elif st.checkbox("Use the example files instead", key="use_example",
+                         help="Runs the upload path on the example pair below, so you can "
+                              "see it work without files of your own."):
+            acc_bytes, tx_bytes = s_acc, s_tx
+            acc_name, tx_name = "example accounts.csv", "example transactions.csv"
+        st.caption("Need the format? Download an example pair (synthetic, labels removed).")
+        st.download_button("Example accounts.csv", s_acc, file_name="accounts.csv", mime="text/csv")
+        st.download_button("Example transactions.csv", s_tx, file_name="transactions.csv",
+                           mime="text/csv")
+        st.caption("Uploaded files are processed in memory for this session and are not stored. "
+                   "Do not upload real customer data to this public demo.")
     scenario = st.selectbox("Scenario", ["standard", "hard", "shifted"], index=0,
-                            help="standard = tuning scenario; hard and shifted were not used for tuning.")
-    st.caption(SCENARIO_HELP[scenario])
+                            help="standard = tuning scenario; hard and shifted were not used for tuning.",
+                            disabled=uploaded)
+    if not uploaded:
+        st.caption(SCENARIO_HELP[scenario])
     seed = int(st.number_input("Seed", min_value=0, max_value=1_000_000, value=42, step=1,
-                               help="Same seed + scenario always gives the same world."))
-    if scenario == TRAIN_SCENARIO and seed in TRAIN_SEEDS:
+                               help="Same seed + scenario always gives the same world.",
+                               disabled=uploaded))
+    if not uploaded and scenario == TRAIN_SCENARIO and seed in TRAIN_SEEDS:
         st.caption("Seeds 1-5 of standard were used for tuning; results there are optimistic.")
     threshold = float(st.slider("Alert threshold (score)", 20, 90, int(DEFAULT_THRESHOLD), 1,
                                 help="Accounts scoring at or above this are flagged."))
-    reveal = st.toggle("Reveal ground truth", value=False,
-                       help="Shows labels known only to the simulator. Off = analyst's view.")
-    with_ml = st.checkbox("Include ML baselines (slower)", value=False,
+    reveal = st.toggle("Reveal ground truth", value=False, disabled=uploaded,
+                       help="Shows labels known only to the simulator. Off = analyst's view. "
+                            "Uploaded data has no ground truth.") and not uploaded
+    with_ml = st.checkbox("Include ML baselines (slower)", value=False, disabled=uploaded,
                           help="Logistic regression and gradient boosting, trained on standard "
                                "seeds 1-5. Takes about 10 s the first time.")
     st.divider()
     st.caption("The detector (features, scoring, ring clustering) never reads labels. "
                "Labels are used only to grade it, and only when the toggle is on.")
 
-bundle = load_bundle(scenario, seed)
-world, scored = bundle["world"], bundle["scored"]
-members, ring_summary = ring_view(scenario, seed, threshold)
+if uploaded:
+    if acc_bytes is None or tx_bytes is None:
+        st.info("Upload an accounts CSV and a transactions CSV in the sidebar. The detector "
+                "then scores every account, explains each alert and groups alerts into "
+                "suspected rings, exactly as it does on the simulated data. It needs no "
+                "fraud labels. An example pair of files is in the sidebar.")
+        st.stop()
+    try:
+        bundle = load_upload(acc_bytes, tx_bytes)
+    except InputError as err:
+        st.error("These files cannot be used:\n\n" + "\n".join(f"- {p}" for p in err.problems))
+        st.stop()
+    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as err:
+        st.error(f"Could not read one of the files as CSV: {err}")
+        st.stop()
+    world, scored = bundle["world"], bundle["scored"]
+    members, ring_summary = find_rings(scored, world.transactions, threshold,
+                                       accounts=world.accounts)
+    data_key = f"upload-{hash((acc_bytes, tx_bytes))}"
+    data_label = f"uploaded files ({acc_name}, {tx_name})"
+    file_tag = "upload"
+    st.success("Scoring your uploaded files. Nothing on this page comes from fraud labels.")
+    for note in bundle["notes"]:
+        st.caption(f"Note: {note}")
+else:
+    bundle = load_bundle(scenario, seed)
+    world, scored = bundle["world"], bundle["scored"]
+    members, ring_summary = ring_view(scenario, seed, threshold)
+    data_key = f"sim-{scenario}-{seed}"
+    data_label = f"simulated world, scenario {scenario}, seed {seed} (synthetic)"
+    file_tag = f"{scenario}_{seed}"
 flagged = scored[scored["score"] >= threshold]
 bank_of = world.accounts.set_index("account_id")["bank"]
 
@@ -134,8 +224,8 @@ c2.metric("Transactions", f"{len(world.transactions):,}")
 c3.metric("Flagged accounts", f"{len(flagged):,}")
 c4.metric("Suspected rings", f"{len(ring_summary):,}")
 
-tab_net, tab_alerts, tab_rings, tab_eval, tab_data = st.tabs(
-    ["Network", "Alerts", "Rings", "Evaluation", "Data"])
+tab_net, tab_alerts, tab_rings, tab_time, tab_eval, tab_data = st.tabs(
+    ["Network", "Alerts", "Rings", "Timeline", "Evaluation", "Data"])
 
 
 def reading_guide() -> None:
@@ -324,6 +414,13 @@ with tab_rings:
         ring_net = graph.build_network(scored, world.transactions, world.accounts, members,
                                        threshold, int(rid))
         show_ring_story(int(rid))
+        st.download_button(
+            f"Download case file for ring {rid}",
+            case_file(int(rid), members, scored, world.accounts, world.transactions,
+                      threshold, data_label).encode(),
+            file_name=f"muleguard_case_ring_{rid}_{file_tag}.md", mime="text/markdown",
+            help="Everything on this screen for this ring as one document: accounts, reasons, "
+                 "money in, transfers, exits and the banks that need to see it.")
         st.plotly_chart(ring_net.fig, width="stretch", key="ring_fig")
         st.caption("Read left to right: who paid in, the ring's accounts, where the money went. "
                    "How to read the shapes and lines is explained under the Network tab.")
@@ -338,11 +435,59 @@ with tab_rings:
             })
 
 # --------------------------------------------------------------------------- #
+# Timeline (detector side: NO labels)
+# --------------------------------------------------------------------------- #
+with tab_time:
+    st.subheader("Timeline: when would each alert have been raised?")
+    st.caption("The other tabs score the whole period at once. Here the same detector is run "
+               "again at the end of every day, seeing only the transactions up to that day, "
+               "the way a fraud team would run it. No labels are used.")
+    if st.toggle("Run the day-by-day replay (about 15 seconds)", key="run_replay"):
+        timeline, first_alert = replay_view(world.accounts, world.transactions, data_key, threshold)
+        st.plotly_chart(graph.timeline_figure(timeline), width="stretch")
+        table_view(timeline.assign(as_of=timeline["as_of"].dt.strftime("%d %b %H:%M")))
+        lead = ring_lead(members, world.transactions, first_alert)
+        st.markdown("#### How much cash-out was still ahead when each ring was raised")
+        if lead.empty:
+            st.info("No rings at this threshold.")
+        else:
+            total, ahead = lead["exit_total"].sum(), lead["exit_after_alert"].sum()
+            t1, t2, t3 = st.columns(3)
+            t1.metric("Rings raised", f"{len(lead)}")
+            t2.metric("Cash and crypto exits by these rings", rs(total))
+            t3.metric("Of that, after the ring was raised",
+                      f"{ahead / total:.0%}" if total > 0 else "no exits",
+                      help="Exits that happened after the day the ring's second account was "
+                           "flagged: money a hold request could still have reached.")
+            shown = lead.assign(
+                first_alert=(lead["first_alert"] - pd.Timedelta(seconds=1)).dt.strftime("end of %d %b"),
+                exit_total=lead["exit_total"].map(rs),
+                exit_after_alert=lead["exit_after_alert"].map(rs),
+                share_still_ahead=lead["share_still_ahead"].map(
+                    lambda v: "no exits" if pd.isna(v) else f"{v:.0%}"))
+            st.dataframe(shown, width="stretch", hide_index=True, column_config={
+                "cluster_id": "Ring", "first_alert": "Raised on",
+                "exit_total": "Total exits", "exit_after_alert": "Exits after it was raised",
+                "share_still_ahead": "Share still ahead"})
+            st.caption("A ring counts as raised at the end of the day its second account is "
+                       "flagged. This is an upper bound on what could be stopped: it assumes "
+                       "the alert is acted on at once, and on simulated data it depends on how "
+                       "fast we made the simulated rings cash out, which is our assumption. "
+                       "Early days have little history, so some accounts flagged then drop "
+                       "back below the threshold later.")
+    else:
+        st.info("Switch the toggle on to replay the period. It re-runs the detector once per day.")
+
+# --------------------------------------------------------------------------- #
 # Evaluation (ground truth only)
 # --------------------------------------------------------------------------- #
 with tab_eval:
     st.subheader("Evaluation against ground truth")
-    if not reveal:
+    if uploaded:
+        st.info("Uploaded data has no ground truth, so there is nothing to grade here. "
+                "How the detector performs is measured on the simulated worlds: switch Data "
+                "to 'Simulated world' and turn on 'Reveal ground truth'.")
+    elif not reveal:
         st.info("Ground truth is hidden. Switch on 'Reveal ground truth' in the sidebar to "
                 "see how the detector performs. Until then, nothing on this page is derived "
                 "from labels.")
@@ -431,7 +576,7 @@ with tab_eval:
 # Data
 # --------------------------------------------------------------------------- #
 with tab_data:
-    st.subheader("Data (all synthetic)")
+    st.subheader("Data (your upload)" if uploaded else "Data (all synthetic)")
     d1, d2, d3 = st.columns(3)
     d1.metric("Accounts", f"{len(world.accounts):,}")
     d2.metric("Transactions", f"{len(world.transactions):,}")
@@ -456,9 +601,9 @@ with tab_data:
 
     out = scored.join(bank_of).rename_axis("account_id").reset_index()
     st.download_button("Download scored accounts (CSV)", out.to_csv(index=False).encode(),
-                       file_name=f"muleguard_scored_{scenario}_{seed}.csv", mime="text/csv")
+                       file_name=f"muleguard_scored_{file_tag}.csv", mime="text/csv")
     st.download_button("Download transactions (CSV)", world.transactions.to_csv(index=False).encode(),
-                       file_name=f"muleguard_transactions_{scenario}_{seed}.csv", mime="text/csv")
+                       file_name=f"muleguard_transactions_{file_tag}.csv", mime="text/csv")
 
     st.markdown("**The scorecard**")
     st.caption("Points are summed (capped at 100); reductions then multiply the total. "

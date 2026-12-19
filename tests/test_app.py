@@ -39,7 +39,7 @@ def _all_text(at: AppTest) -> str:
 
 
 def test_default_page_renders_with_banner_and_no_labels(page):
-    assert len(page.tabs) == 5
+    assert len(page.tabs) == 6
     assert "SIMULATION" in _all_text(page)
     assert "Ground truth is hidden" in _all_text(page)
     assert _precision_metrics(page) == []
@@ -62,3 +62,29 @@ def test_reveal_scenario_and_threshold_changes_render(page):
     assert not page.exception, page.exception
     assert _precision_metrics(page) == []
     assert not _label_columns(page)
+
+
+def test_timeline_replay_renders_without_labels(page):
+    replay_toggle = next(t for t in page.toggle if t.key == "run_replay")
+    replay_toggle.set_value(True).run()
+    assert not page.exception, page.exception
+    assert any(m.label == "Rings raised" for m in page.metric)
+    assert not _label_columns(page)
+    next(t for t in page.toggle if t.key == "run_replay").set_value(False).run()
+
+
+def test_own_data_path_scores_the_example_files_and_hides_grading():
+    at = AppTest.from_file(APP, default_timeout=180).run()
+    at.sidebar.radio[0].set_value("Your own CSV files").run()
+    assert not at.exception, at.exception
+    assert "Upload an accounts CSV" in _all_text(at)
+    assert not at.tabs                                   # nothing is shown before there is data
+
+    at.sidebar.checkbox(key="use_example").set_value(True).run()
+    assert not at.exception, at.exception
+    assert len(at.tabs) == 6
+    assert "no ground truth" in _all_text(at)
+    assert _precision_metrics(at) == [] and not _label_columns(at)
+    flagged = next(m for m in at.metric if m.label == "Flagged accounts")
+    assert int(str(flagged.value).replace(",", "")) > 0
+    assert at.sidebar.toggle[0].disabled                 # no ground truth to reveal

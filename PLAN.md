@@ -287,10 +287,11 @@ grade our own homework, but none of it replaces real labelled data.
 
 | Part | Purpose |
 |---|---|
-| Sidebar | Scenario (standard, hard, shifted), seed, threshold slider, "reveal ground truth" toggle, optional ML baselines |
+| Sidebar | Data source (simulated world, or your own two CSV files), scenario (standard, hard, shifted), seed, threshold slider, "reveal ground truth" toggle, optional ML baselines |
 | Network tab | Interactive graph of flagged accounts and their money flows |
 | Alerts tab | Alert queue; per account: points per signal, reason codes, transactions |
-| Rings tab | Each suspected ring with money moved, amount exited, banks involved, bridge candidates |
+| Rings tab | Each suspected ring with money moved, amount exited, banks involved, bridge candidates, and a downloadable case file |
+| Timeline tab | The detector re-run at the end of each day: when each alert was first raised, and how much of each ring's cash-out was still ahead |
 | Evaluation tab | Ours vs baselines, threshold trade-off, score distributions, missed mules (one seed at a time; the 5-seed numbers are in section 7) |
 | Data tab | Channel shares, accounts, transactions, the scorecard table, CSV download |
 
@@ -415,6 +416,10 @@ These go on slide 7 ("If we had more time") as they are.
 - The trained ML baselines are more accurate on this data and are flattered by training
   on the same simulator.
 - M3 relies on the assumption that the bank can recognise salary credits.
+- A ring that copies a payroll run (one hub paying ten or more mules) is caught only when
+  a victim has reported a payment; without a report its mules are missed.
+- The upload path shows the detector runs on data it did not generate. It has never been
+  run on real bank data, so nothing is known about its accuracy there.
 - The 35% reporting rate is a pure assumption.
 - No external statistic is verified.
 - Taint is pro-rata, so it is an indicator, not a forensic trace.
