@@ -568,6 +568,20 @@ def sweep_figure(sweep: pd.DataFrame, threshold: float) -> go.Figure:
     return fig
 
 
+def timeline_figure(timeline: pd.DataFrame) -> go.Figure:
+    """Accounts flagged at the end of each day of the replay (one series, one axis)."""
+    fig = go.Figure(go.Bar(
+        x=timeline["day"], y=timeline["flagged"], marker=dict(color=SERIES_BLUE),
+        customdata=timeline[["new_flagged", "transactions"]].to_numpy(), showlegend=False,
+        hovertemplate=("<b>End of day %{x}</b><br>flagged accounts: %{y}<br>"
+                       "flagged for the first time: %{customdata[0]}<br>"
+                       "transactions seen so far: %{customdata[1]:,}<extra></extra>")))
+    fig.update_yaxes(title="Accounts flagged", gridcolor=GRID_COLOR, zeroline=False, rangemode="tozero")
+    fig.update_xaxes(title="Day of the period (detector re-run at the end of each day)",
+                     showgrid=False, dtick=max(1, len(timeline) // 15))
+    return _base_layout(fig, 340)
+
+
 def hbar_figure(values: pd.Series, x_title: str, fmt: str = ".2f", x_max: float | None = None,
                 color: str = SERIES_BLUE, height: int | None = None) -> go.Figure:
     """Single-series horizontal bar chart with a value label on every bar."""
