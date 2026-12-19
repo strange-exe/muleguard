@@ -84,3 +84,21 @@ For the Streamlit deployment, the stack choice is sound and the notes give concr
 The plan's real asset is not 0.99 precision but its design discipline: look-alike legitimate accounts, reason codes, a hold-out and a stated limitation. The most useful reframing for the pitch is to treat the results as a test of whether the scorecard separates mules from look-alikes under the authors' assumptions, and to show sensitivity to those assumptions (reporting rate, ring depth, window length) instead of defending a single table. A team that shows a reporting-rate sweep and an equal-budget comparison with a pass-through-ratio baseline can answer "did you grade your own homework?" with data.
 
 Two unknowns will not be resolved by this research. The first is whether the plan's quantitative assumptions resemble real Indian mule behaviour, since no primary Indian source for hops, dwell time, commission or age was found. The second is whether quoted figures survive checking against primary text, since none was read. Both should be stated in the Q&A answers.
+
+## Addendum, 19 December 2026: second attempt to verify sources
+
+A second pass during the build again could not open any primary site (fca.org.uk,
+bis.org, pib.gov.in, rbihub.in, swift.com, docs.streamlit.io were all unreachable from
+the build environment). **No external figure in this review is verified at its source.**
+Search summaries gave these leads, which a team member must open in a browser before
+anything goes on a slide:
+
+| Claim | Lead to open | What to confirm |
+|---|---|---|
+| Proceeds pass through 2-5 mule accounts | FCA multi-firm review "Money mules: mule activity and cashing out findings", fca.org.uk | Exact wording and publication date |
+| Project Aurora "up to 3x" and "up to 80%" | BIS report othp66.pdf, bis.org | Whether both figures appear, and under which conditions; use qualitatively until confirmed |
+| CFCFRMS Rs 11,158+ crore across 32.80+ lakh complaints | PIB release PRID 2290377, pib.gov.in | Figure, "as of" date, and which House the reply was given in (summaries disagree) |
+| MuleHunter.AI by RBIH, December 2024 | rbihub.in | Launch date; no official accuracy figure was found |
+| 70-95% false positives in rule-based monitoring | Redhead, "The Future of Transaction Monitoring", SWIFT Institute, May 2021 | Exact wording and whose estimate it cites |
+| UPI person-to-person cap of Rs 1 lakh | NPCI or RBI circular | Per transaction or per day (summaries disagree) |
+| Streamlit Community Cloud apps sleep after 12 hours | docs.streamlit.io | Unconfirmed; open the app shortly before judging regardless |
