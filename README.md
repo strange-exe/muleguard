@@ -271,7 +271,7 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
 | `muleguard/evaluate.py` | Ring finding, metrics, baselines, experiments |
 | `muleguard/pipeline.py`, `__main__.py` | One-call pipeline and command line |
 | `app.py`, `dashboard/graph.py` | Streamlit dashboard |
-| `tests/` | 205 tests |
+| `tests/` | 207 tests |
 | `docs/results/` | Benchmark output for all three stages (v1, v2, v3) |
 
 ## Team
