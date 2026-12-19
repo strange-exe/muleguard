@@ -166,11 +166,40 @@ seeds. Raw output: `docs/results/v3_revised_scorecard/`.
 
 "Scorecard without M3" is judged at its own alert count at threshold 50.
 
+### Wider check: 20 worlds per scenario
+
+Five worlds is a small sample, so the same benchmark was re-run on 20 unseen worlds per
+scenario (seeds 101-120, which include the five above). Nothing was tuned or changed for
+this run. Raw output: `docs/results/v3_20_worlds/`.
+
+| Scenario | Method | Precision | Recall | PR-AUC | Rings caught |
+|---|---|---|---|---|---|
+| standard | **Scorecard** | 0.953 ± 0.017 | 0.925 ± 0.034 | 0.971 | 97% |
+| | Pass-through rule | 0.466 | 0.452 | 0.294 | 55% |
+| | Logistic regression | 0.987 | 0.957 | 0.994 | 99% |
+| | Gradient boosting | 0.991 | 0.962 | 0.998 | 98% |
+| hard | **Scorecard** | 0.929 ± 0.029 | 0.794 ± 0.055 | 0.913 | 86% |
+| | Pass-through rule | 0.220 | 0.188 | 0.142 | 23% |
+| | Logistic regression | 0.986 | 0.843 | 0.973 | 92% |
+| | Gradient boosting | 0.988 | 0.844 | 0.987 | 92% |
+| shifted | **Scorecard** | 0.931 ± 0.021 | 0.943 ± 0.025 | 0.975 | 99% |
+| | Pass-through rule | 0.500 | 0.506 | 0.332 | 66% |
+| | Logistic regression | 0.979 | 0.992 | 0.999 | 100% |
+| | Gradient boosting | 0.977 | 0.989 | 0.999 | 100% |
+
+**The five-world figures were on the favourable side for recall.** Over 20 worlds the
+scorecard's recall is 0.925 on `standard` (0.949 over five) and 0.794 on `hard` (0.858
+over five); precision is unchanged within its spread. The trained models fall by a
+similar amount on `hard` (0.91 to 0.84), so the ordering of the methods does not change.
+Treat the 20-world figures as the better estimate. The ablation, reporting-rate and
+`hard` breakdown tables below were run on the five worlds only and have not been re-run.
+
 ### What the results say
 
 - **The trained models are still more accurate than the scorecard on this data**: about
-  2.5 to 5 points of precision and 2.5 to 5 of recall, and a higher PR-AUC (0.99 against 0.93
-  on `hard`). We do not claim otherwise.
+  2.5 to 5 points of precision and 2.5 to 5 of recall over five worlds, and 3 to 6 points of
+  precision and 3 to 5 of recall over 20 worlds, with a higher PR-AUC (0.99 against 0.93 on
+  `hard`). We do not claim otherwise.
 - **That comparison flatters the models.** They are trained on labelled worlds from the
   same simulator they are tested on. A bank has few confirmed mule labels and no
   simulator. The scorecard needs no labels, and every point of every score can be traced
