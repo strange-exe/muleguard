@@ -10,6 +10,9 @@ itself against baselines.
 
 Who it is for: a fraud analyst reviewing alerts at a bank or payments operator.
 
+**Live demo:** https://muleguard-exe.streamlit.app/ (Streamlit Community Cloud; it may
+take a minute to wake if nobody has opened it recently).
+
 ## Quick start
 
 Python 3.12 is the deployment target; the full test suite also passes on Python 3.13.
