@@ -2,7 +2,7 @@
 
 How a score is built
 --------------------
-1. Each *signal* (R1..R7) turns one behaviour into points with a piecewise-linear
+1. Each *signal* (R1..R8) turns one behaviour into points with a piecewise-linear
    ramp: 0 points at or below `lo`, full points at or above `hi`, a straight line
    in between (a ramp may run downwards, e.g. "newer account = more points").
 2. The points are summed and clipped to 0..100.
@@ -42,6 +42,8 @@ def ramp(x, lo: float, hi: float) -> np.ndarray:
     Works in both directions (hi < lo means "smaller is riskier"). NaN counts as 0,
     i.e. "no evidence", never as risk.
     """
+    if hi == lo:
+        raise ValueError("ramp needs lo != hi")
     x = np.asarray(x, dtype=float)
     out = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
     return np.nan_to_num(out, nan=0.0)
@@ -167,7 +169,9 @@ def _signal_text(code: str, row: pd.Series) -> str:
         return (f"{row['quick_out_share_24h']:.0%} of incoming money was followed out within "
                 f"24 hours ({row['quick_out_share_72h']:.0%} within 72 hours)")
     if code == "R2":
-        return f"sent on {min(row['pass_through'], 1.5):.0%} of the money it received"
+        if row['pass_through'] > 1.0:
+            return "sent on more than it received in the period (it drew on an earlier balance)"
+        return f"sent on {row['pass_through']:.0%} of the money it received"
     if code == "R3":
         return f"{row['taint']:.0%} of inflow traceable to reported fraud"
     if code == "R4":

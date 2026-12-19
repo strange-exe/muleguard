@@ -519,3 +519,19 @@ def test_module_constants_sane():
     assert BRIDGE_WINDOW_H == 72.0
     assert HUB_MAX_COUNTERPARTIES > 2
     assert ev.RING_CAUGHT_SHARE == 0.5
+
+
+def test_bridge_serving_two_rings_is_listed_in_both():
+    scored = make_scored(["A", "C", "D", "E"], ["B"])
+    tx = make_txns([(0, "A", "B", 10_000), (5, "B", "C", 9_500),
+                    (200, "D", "B", 10_000), (205, "B", "E", 9_500)])
+    members, summary = find_rings(scored, tx, FLAG - 1)
+    assert sorted(map(sorted, ring_sets(members))) == [["A", "B", "C"], ["B", "D", "E"]]
+    assert list(summary["n_bridges"]) == [1, 1]
+
+
+def test_pipeline_exact_counts_standard_42(result):
+    """Pins the committed behaviour: any change to generator, features or scoring
+    that moves these counts must be deliberate and re-benchmarked."""
+    m = result["metrics"]
+    assert (m["n_flagged"], m["tp"], m["fp"], m["fn"]) == (108, 102, 6, 4)

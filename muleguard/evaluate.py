@@ -167,7 +167,8 @@ def find_rings(
         rows += [(a, cid, False) for a in comp]
         rows += [(b, cid, True) for b in sorted(bridges - comp_set)]
     members = pd.DataFrame(rows, columns=["account_id", "cluster_id", "is_bridge"])
-    members = members.drop_duplicates("account_id", keep="first").reset_index(drop=True)
+    # A bridge can serve more than one ring, so it may appear once per ring.
+    members = members.drop_duplicates(["account_id", "cluster_id"]).reset_index(drop=True)
     members["account_id"] = members["account_id"].astype("str")
     members["cluster_id"] = members["cluster_id"].astype("int64")
     members["is_bridge"] = members["is_bridge"].astype(bool)

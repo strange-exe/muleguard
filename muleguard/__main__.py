@@ -60,7 +60,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     for name, b in res["baseline_metrics"].items():
         rows.append({"method": name, **{k: b[k] for k in
                      ("n_flagged", "precision", "recall", "f1", "pr_auc", "value_recall")}})
-    _print_table(pd.DataFrame(rows), "methods at the same alert count")
+    _print_table(pd.DataFrame(rows), "methods at the scorecard's alert count (scorecard_no_M3 at its own)")
     for note in res["notes"]:
         print("note:", note)
     top = res["scored"].sort_values("score", ascending=False).head(5)

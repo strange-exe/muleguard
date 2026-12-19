@@ -481,3 +481,17 @@ def test_scoring_is_deterministic_and_row_independent(random_features):
 def test_empty_feature_table():
     out = score_accounts(make_features([]))
     assert len(out) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Guards added after the code audit
+# --------------------------------------------------------------------------- #
+def test_ramp_rejects_equal_bounds():
+    with pytest.raises(ValueError):
+        ramp([0.5], 0.3, 0.3)
+
+
+def test_pass_through_reason_never_quotes_more_than_100_percent():
+    f = make_features([{**mule_row(), "pass_through": 1.34}])
+    reasons = str(score_accounts(f).iloc[0]["reasons"])
+    assert "134%" not in reasons and "more than it received" in reasons
