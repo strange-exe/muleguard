@@ -1,6 +1,6 @@
 """Tests for muleguard.evaluate and muleguard.pipeline, built on hand-made examples.
 
-Written from the specification (PLAN.md sections 6 and 7). Tests that train the ML
+Written from the specification (README, sections "How it works" and "Evaluation design"). Tests that train the ML
 baselines are marked `slow`.
 """
 
