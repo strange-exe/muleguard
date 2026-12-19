@@ -153,3 +153,17 @@ def test_every_ring_can_be_drawn_and_described(scenario, seed):
         assert set(flagged) | set(bridges) <= set(res.nodes["node"])
         lines = ring_story(world.transactions, world.accounts, scored, flagged, bridges)
         assert len(lines) >= 5 and all(line.endswith(".") for line in lines)
+
+
+def test_hover_text_uses_only_entities_plotly_can_decode(bundle):
+    """A named entity such as &middot; would be shown to the user as raw text."""
+    import re
+    world, scored, members, summary = bundle
+    allowed = {"amp", "lt", "gt", "quot", "nbsp"}
+    for cid in (None, int(summary["cluster_id"].iloc[0])):
+        res = graph.build_network(scored, world.transactions, world.accounts, members,
+                                  DEFAULT_THRESHOLD, cid)
+        texts = [t for trace in res.fig.data for t in (trace.hovertext or trace.text or []) if t]
+        assert texts
+        named = {m for t in texts for m in re.findall(r"&([a-zA-Z]+);", str(t))}
+        assert named <= allowed, named

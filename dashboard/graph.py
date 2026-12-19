@@ -133,12 +133,14 @@ def _band_of(score: float) -> str:
     return "high" if score >= HIGH_THRESHOLD else "medium" if score >= DEFAULT_THRESHOLD else "low"
 
 
+# Plotly decodes numeric character references in hover text but only a handful of
+# named ones, so bullets, arrows and dots are written as numbers (&#8226; &#8594; &#183;).
 def _short_reasons(text: str, n: int = 3) -> str:
     """First few reasons as hover lines (HTML-escaped: the text is data)."""
     if not text:
         return ""
     parts = [html.escape(p.strip()) for p in text.split("; ") if p.strip()][:n]
-    return "<br>".join("&bull; " + p for p in parts)
+    return "<br>".join("&#8226; " + p for p in parts)
 
 
 def _empty_figure(message: str) -> go.Figure:
@@ -416,7 +418,7 @@ def build_network(
     # invisible midpoints carry the edge hover text (direction, total, count)
     mx = (edges["src"].map(nidx["x"]) + edges["dst"].map(nidx["x"])) / 2
     my = (edges["src"].map(nidx["y"]) + edges["dst"].map(nidx["y"])) / 2
-    etext = [f"{html.escape(nidx.at[s, 'label'])} &rarr; {html.escape(nidx.at[d, 'label'])}"
+    etext = [f"{html.escape(nidx.at[s, 'label'])} &#8594; {html.escape(nidx.at[d, 'label'])}"
              f"<br>{_fmt_rs(amt)} in {n} payment(s)"
              + (f"<br>{int(rep)} reported as fraud by the sender" if rep else "")
              + ("<br>Leaves the banking system here" if k == "exit" else "")
@@ -461,7 +463,7 @@ def build_network(
                      for r in sub.itertuples()]
             size = [base_size[kind]] * len(sub)
         else:
-            hover = [f"<b>{html.escape(r.node)}</b> &middot; {html.escape(r.bank)}"
+            hover = [f"<b>{html.escape(r.node)}</b> &#183; {html.escape(r.bank)}"
                      f"<br>Score {r.score:.0f} of 100 ({r.band} band)"
                      f"<br>Received {_fmt_rs(r.received)}, sent {_fmt_rs(r.sent)} in the period"
                      f"<br>{r.counterparties} distinct counterparties"
