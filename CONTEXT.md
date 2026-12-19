@@ -10,16 +10,14 @@ Snapshot taken: 19 December 2026, during the build. Submission closes **10:00 AM
 
 ## 0. Read this first: where the files are
 
-The work so far was done in a **temporary cloud session**. Its files are not on your
-computer and are deleted when that session ends. A new chat starts with none of them
-unless you do one of these:
+This file travels inside `muleguard-handover.zip`. Unzip it and work in the
+`mule-detection/` folder. The zip holds the full project including its git history
+(`.git`), the research notes and the review. It does **not** hold the virtual
+environment; recreate it (section 3).
 
-1. Continue in the same session (files are still there), or
-2. Download the project folder / push it to GitHub from that session, then attach or
-   clone it in the new chat.
-
-If the new chat has no files, it must rebuild from sections 4 to 6 of this document,
-which are written to be sufficient for that. Attach `PLAN.md` as well if you have it.
+GitHub: https://github.com/strange-exe/muleguard (public, branch `main`). Everything in the zip is
+committed and pushed. The third commit holds the scoring and evaluation **draft**, which
+is unreviewed and has no tests of its own (section 10).
 
 ## 1. What the project is
 
@@ -44,29 +42,35 @@ which are written to be sufficient for that. Attach `PLAN.md` as well if you hav
 4. Charts and dashboard should follow the `dataviz` skill; research followed the
    `deep-research` skill.
 
-## 3. Status at the time of this snapshot
-
-Project root in the session: `/home/user/mule-detection`
+## 3. Status when work was paused (19 December 2026, about 06:25 UTC)
 
 | Item | State |
 |---|---|
-| Research (3 threads) and written review | Done: `docs/Mule detection plan review.md` |
-| Virtual environment `.venv` with libraries | Done |
-| Scaffolding: `requirements.txt`, `requirements-dev.txt`, `.gitignore`, `.streamlit/config.toml`, `.python-version` (3.12), `pytest.ini` | Done |
-| `muleguard/features.py` + `tests/test_features.py` | Done, 18 tests pass, 0.29 s on 2,000 accounts / 100,000 transactions |
-| `muleguard/config.py`, `generator.py`, `storage.py`, `tests/test_generator.py` | **Was still being written when this file was made. Check whether the files exist and whether `pytest tests/test_generator.py` passes before relying on them.** |
-| `muleguard/scoring.py` | Not started |
-| `muleguard/evaluate.py`, `pipeline.py`, `__main__.py` | Not started |
+| Research (3 threads) and written review | Done: `docs/Mule detection plan review.md`, notes in `research_notes/` |
+| Scaffolding: `requirements.txt`, `requirements-dev.txt`, `.gitignore`, `.streamlit/config.toml`, `.python-version` (3.12), `pytest.ini` | Done, committed, pushed |
+| `muleguard/features.py` + `tests/test_features.py` | Done, committed, pushed (18 tests). Later extended, see section 10 |
+| `muleguard/config.py`, `generator.py`, `storage.py`, `tests/test_generator.py` | Done, committed, pushed (27 tests) |
+| `muleguard/scoring.py`, `evaluate.py`, `pipeline.py`, `__main__.py` | **Written but interrupted and unreviewed, no tests yet; committed and pushed as a draft** (section 10) |
+| `tests/test_scoring.py`, `tests/test_evaluate.py` | Not written |
+| Benchmark, ablation, report-rate sweep, hard decomposition | Code exists; **never run to completion** |
 | `app.py`, `dashboard/graph.py` | Not started |
 | `README.md`, updated `PLAN.md` | Not started |
-| Git repository, GitHub push, deployment | Not started (no git repo exists yet) |
+| Deployment, slides, demo recording | Not started |
 
-Installed versions (also pinned in `requirements.txt`): streamlit 1.68.0, pandas 3.1.2,
-numpy 2.5.5, networkx 3.7, plotly 7.2.0, scikit-learn 1.10.0, pytest 9.2.0.
-Development ran on Python 3.13; the deployment target is **Python 3.12, which has not
-been tested yet**.
+The 45 existing tests pass. Versions (pinned in `requirements.txt`): streamlit 1.68.0,
+pandas 3.1.2, numpy 2.5.5, networkx 3.7, plotly 7.2.0, scikit-learn 1.10.0, pytest 9.2.0.
+Development ran on Python 3.13; the deployment target is **Python 3.12, not yet tested**.
 
-Commands (Linux session; on Windows use `.\.venv\Scripts\python.exe`):
+Set up after unzipping (Linux/macOS; on Windows use `py -3.12 -m venv .venv` and
+`.\.venv\Scripts\python.exe`):
+
+```bash
+python3.12 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+```
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -81,10 +85,14 @@ Commands (Linux session; on Windows use `.\.venv\Scripts\python.exe`):
 ```
 
 ```bash
-.venv/bin/python -m streamlit run app.py
+.venv/bin/python -m muleguard analyze --seeds 5
 ```
 
-(The `muleguard` commands and `app.py` do not exist yet.)
+`app.py` does not exist yet, so `streamlit run app.py` will not work.
+
+Git: commits are authored as `Abhinesh <180740306+strange-exe@users.noreply.github.com>`
+with **no AI attribution lines**, at the user's request. Keep that. The identity is set
+in the repository's local git config inside the zip.
 
 ## 4. Corrections to PLAN.md (decided; implement these, do not re-debate)
 
@@ -309,3 +317,98 @@ analysis are how we address that.
 - Explain design choices and trade-offs as you go; the students must defend them.
 - Sub-agent model choice used so far: Opus for generator, features and scoring; Sonnet
   for research and dashboard; Haiku for boilerplate files.
+
+## 10. The interrupted scoring and evaluation work (review before trusting)
+
+The build of scoring and evaluation was stopped mid-way at the user's request. Its last
+message was that scoring values were frozen (tuned on `standard` seeds 1-5) and that it
+was starting the benchmark, which would have been its first look at `hard` and `shifted`.
+No benchmark output was seen by anyone, and no explanation of the tuning choices was
+delivered. Treat all four files as a draft to review, then write the missing tests.
+
+### What exists
+
+- `scoring.py`: `score_accounts(features, disabled=None)`, `SIGNALS`, `REDUCTIONS`,
+  `signal_table()`, `DEFAULT_THRESHOLD = 50`, `HIGH_THRESHOLD = 70`, `SLOW_CREDIT = 0.7`.
+- `evaluate.py`: `find_rings`, `evaluate`, `threshold_sweep`, `baseline_busiest`,
+  `baseline_passthrough_rule`, `baseline_logreg`, `baseline_gbm`, `compare_methods`,
+  `benchmark`, `ablation`, `ablation_over_seeds`, `report_rate_sweep`, `hard_factors`,
+  `hard_decomposition`. Training seeds 1-5 on `standard`; reporting seeds 101-105.
+- `pipeline.py`: `run(scenario, seed, ...)`. `__main__.py`: `run`, `benchmark`, `analyze`
+  sub-commands, each with `--out`; `run`/`benchmark` take `--no-ml`.
+- `features.py` gained three columns: `n_large_out_dests`,
+  `salary_in_share`, `in_from_fast_share`.
+
+### Scoring table as currently frozen
+
+| Code | Signal | Points | Feature | From 0 ... to full |
+|---|---|---|---|---|
+| R1 | Rapid pass-through | 30 | `fwd_share_24h`; `fwd_share_72h` earns 70% credit | 0.3 ... 0.8 |
+| R3 | Funds from reported fraud | 25 | `taint` | 0.05 ... 0.3 |
+| R8 | Fed by pass-through accounts (new) | 15 | `in_from_fast_share` | 0.3 ... 0.8 |
+| R2 | Low retention | 10 | `pass_through` | 0.7 ... 0.95 |
+| R4 | New account | 10 | `account_age_days` | 180 ... 30 |
+| R5 | Cross-bank spread | 10 | `large_cp_banks` | 1 ... 4 |
+| R6 | Exit as cash or off-ramp | 10 | `exit_share` | 0.3 ... 0.8 |
+| R7 | Large incoming payments | 5 | `avg_in_amount` | 3,000 ... 15,000 |
+
+Points sum to 115 and the total is clipped at 100.
+
+| Code | Reduction | Max cut | Fires when |
+|---|---|---|---|
+| M0 | Low activity floor | 80% | total inflow below Rs 5,000 (full cut at Rs 1,000) |
+| M1 | Retail hub | 60% | payers 30 ... 120 and average payment 5,000 ... 2,000 |
+| M2 | Disbursement (payroll) | 60% | large-payment recipients 10 ... 40 and funders 5 ... 2 |
+| M3 | Salary-funded (new) | 60% | `salary_in_share` 0.5 ... 0.9 |
+
+### The only result so far (one world: `standard`, seed 42, threshold 50)
+
+2,000 accounts, 60,695 transactions, 106 true mules. Flagged 99: 99 true, 0 false,
+7 missed. Precision 100.0%, recall 93.4%, F1 96.6%, PR-AUC 0.992, money-weighted recall
+98.6%. Rings caught 13 of 14 (a ring counts as caught when at least half its members are
+flagged). Recall by ring kind: camouflaged 0.65, rented 0.91, all others 1.00.
+
+| Method (same 99 alerts) | Precision | Recall | PR-AUC |
+|---|---|---|---|
+| Scorecard | 1.000 | 0.934 | 0.992 |
+| Busiest accounts | 0.051 | 0.047 | 0.068 |
+| Pass-through rule | 0.586 | 0.547 | 0.373 |
+| Logistic regression | 1.000 | 0.934 | 1.000 |
+| Gradient boosting | 1.000 | 0.934 | 1.000 |
+
+This is a single seed of the tuning scenario. It is not a reportable result. Nothing is
+known yet about `hard` or `shifted`.
+
+### Concerns to check first
+
+1. **`salary_in_share` reads the simulator's naming.** It recognises salary by the
+   sender id prefix `EXT_EMPLOYER_`. The code comment argues a real bank can recognise
+   salary credits from the corporate sender or narration. That may be defensible, but it
+   is the detector using a field the generator wrote, and reduction M3 depends on it.
+   Either add an explicit, documented `is_salary`-style attribute to the data contract
+   and state the assumption on a slide, or replace it with something inferred from
+   behaviour (regular monthly credit of similar amount from one source). Run the ablation
+   with M3 disabled and report the difference.
+2. **Zero false positives and PR-AUC of 1.000 for the ML baselines** mean the synthetic
+   classes are very easy to separate on `standard`. This is the circularity the review
+   warned about. Expect, and report, the drop on `hard` and `shifted`. If the worlds are
+   too easy everywhere, make the generator harder (more camouflage, noisier legitimate
+   behaviour) before tuning further, and say so.
+3. **The ML models match the scorecard.** Present the scorecard as the explainable
+   choice with comparable accuracy on this data, not as more accurate.
+4. **R8 (`in_from_fast_share`)** classes senders as "fast" using their own features;
+   check there is no label use and that the payroll exclusion is label-free.
+5. **`run` takes about 7 seconds** with the ML baselines. The dashboard should cache the
+   result and may need `with_ml=False` for interactive use.
+6. Camouflaged mules are the main misses on `standard` (recall 0.65).
+
+### Next steps, in order
+
+1. Read and review the four draft files against section 5; fix what is wrong.
+2. Write `tests/test_scoring.py` and `tests/test_evaluate.py` (list in section 7 and the
+   original brief: ramp maths, score bounds, reductions only reduce, disabled signals,
+   ring finding on a hand-made graph, metrics on a hand-made example, no train/test seed
+   overlap, pipeline smoke test, regression guard on `standard` seed 42).
+3. Run `benchmark` and `analyze` once; record every number as produced.
+4. Commit and push the fixes (identity as in section 3, no attribution lines).
+5. Continue with section 7 from step 5 (dashboard).

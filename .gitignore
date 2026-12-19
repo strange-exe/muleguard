@@ -6,3 +6,5 @@ data/
 outputs/
 .streamlit/secrets.toml
 .DS_Store
+muleguard-handover.zip
+research_notes/

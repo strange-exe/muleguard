@@ -45,6 +45,18 @@ BURST_WINDOW_H = 48.0
 # Pass-through is clipped so a few huge outflows (opening balance we cannot see)
 # do not dominate the scale.
 PASS_THROUGH_CAP = 1.5
+# External ids starting with this prefix are employers paying salaries. ASSUMPTION: a
+# real bank can recognise salary credits (corporate sender, "SALARY" narration); the
+# simulator encodes that knowledge in the counterparty id.
+SALARY_SOURCE_PREFIX = "EXT_EMPLOYER_"
+# An in-network account counts as a payroll (bulk salary payer) when it is funded
+# mostly by employers and pays at least this many people Rs 5,000 or more.
+BULK_PAYER_MIN_PAYEES = 10
+BULK_PAYER_MIN_EMPLOYER_SHARE = 0.8
+# A sender counts as a pass-through account for `in_from_fast_share` when it
+# forwards at least this share within 72 h and pays out at least this share of inflow.
+FAST_SENDER_FWD72 = 0.6
+FAST_SENDER_PASS = 0.8
 
 FEATURE_COLUMNS = [
     "total_in", "total_out", "n_in", "n_out",
@@ -57,6 +69,8 @@ FEATURE_COLUMNS = [
     "cash_out_share", "offramp_share", "exit_share",
     "account_age_days",
     "in_burst_share", "active_days",
+    # Added with the scorecard (appended so earlier columns keep their positions):
+    "n_large_out_dests", "salary_in_share", "in_from_fast_share",
 ]
 
 
@@ -259,6 +273,58 @@ def _large_cp_banks(tx: pd.DataFrame, accounts: pd.DataFrame,
     return pairs.groupby("acct")["bank"].nunique().reindex(ids, fill_value=0)
 
 
+def _large_out_dests(tx: pd.DataFrame, ids: pd.Index) -> pd.Series:
+    """Distinct destinations (accounts or externals) of outgoing transfers of
+    Rs 5,000 or more. Payroll pays dozens of people large sums; a mule passes
+    large sums to one to three next hops; everyday shopping is small."""
+    big = tx[(tx["src_idx"] >= 0) & (tx["amount"] >= LARGE_TRANSFER_RS)
+             & (tx["src"] != tx["dst"])]
+    return big.groupby("src")["dst"].nunique().reindex(ids, fill_value=0)
+
+
+def _inflow_share_from(tx: pd.DataFrame, ids: pd.Index, total_in: np.ndarray,
+                       mask: pd.Series) -> np.ndarray:
+    """Share of each account's inflow carried by the transactions in `mask`."""
+    got = tx[mask & (tx["dst_idx"] >= 0)].groupby("dst")["amount"].sum() \
+        .reindex(ids, fill_value=0.0).to_numpy()
+    return np.clip(_safe_div(got, total_in), 0, 1)
+
+
+def _payroll_mask(tx: pd.DataFrame, ids: pd.Index, total_in: np.ndarray,
+                  n_large_out: pd.Series) -> np.ndarray:
+    """In-network bulk salary payers: funded >= 80% by employers and paying
+    >= 10 people Rs 5,000 or more."""
+    from_employer = tx["src"].str.startswith(SALARY_SOURCE_PREFIX)
+    emp_share = _inflow_share_from(tx, ids, total_in, from_employer)
+    return (emp_share >= BULK_PAYER_MIN_EMPLOYER_SHARE) \
+        & (n_large_out.to_numpy() >= BULK_PAYER_MIN_PAYEES)
+
+
+def _salary_in_share(tx: pd.DataFrame, ids: pd.Index, total_in: np.ndarray,
+                     is_payroll: np.ndarray) -> np.ndarray:
+    """Share of inflow that is salary: paid by an external employer or by an
+    in-network payroll account. A remitter forwards its own pay; a mule forwards
+    money from strangers or from other fast-forwarding accounts."""
+    salary_src = tx["src"].str.startswith(SALARY_SOURCE_PREFIX) \
+        | (tx["src_idx"] >= 0) & is_payroll[tx["src_idx"].clip(lower=0).to_numpy()]
+    return _inflow_share_from(tx, ids, total_in, salary_src)
+
+
+def _in_from_fast_share(tx: pd.DataFrame, ids: pd.Index, total_in: np.ndarray,
+                        fwd72: np.ndarray, pass_through: np.ndarray,
+                        is_payroll: np.ndarray) -> np.ndarray:
+    """Share of inflow sent by in-network accounts that themselves pass money on
+    (forward >= 60% within 72 h and pay out >= 80% of what they receive),
+    excluding payroll accounts. This is the 'chain' signal: in a mule network
+    money arrives from an account that has just passed it on."""
+    s = tx["src_idx"].to_numpy()
+    s_safe = np.clip(s, 0, None)
+    fast_sender = (s >= 0) & (fwd72[s_safe] >= FAST_SENDER_FWD72) \
+        & (pass_through[s_safe] >= FAST_SENDER_PASS) & ~is_payroll[s_safe]
+    mask = pd.Series(fast_sender, index=tx.index) & (tx["src"] != tx["dst"])
+    return _inflow_share_from(tx, ids, total_in, mask)
+
+
 def _active_days(tx: pd.DataFrame, ids: pd.Index) -> pd.Series:
     """Distinct calendar days with any activity (either direction)."""
     day = tx["timestamp"].dt.floor("D")
@@ -332,9 +398,15 @@ def compute_features(
     opened = pd.Series(pd.to_datetime(accounts["opened_at"]).to_numpy(), index=ids)
     feats["account_age_days"] = ((as_of - opened) / pd.Timedelta(days=1)).clip(lower=0)
     feats["active_days"] = _active_days(tx, ids)
+    feats["n_large_out_dests"] = _large_out_dests(tx, ids)
+    is_payroll = _payroll_mask(tx, ids, total_in, feats["n_large_out_dests"])
+    feats["salary_in_share"] = _salary_in_share(tx, ids, total_in, is_payroll)
+    feats["in_from_fast_share"] = _in_from_fast_share(
+        tx, ids, total_in, feats["fwd_share_72h"].to_numpy(),
+        feats["pass_through"].to_numpy(), is_payroll)
 
     int_cols = ["n_in", "n_out", "n_in_sources", "n_out_dests",
-                "large_cp_banks", "active_days"]
+                "large_cp_banks", "active_days", "n_large_out_dests"]
     feats[int_cols] = feats[int_cols].astype("int64")
     float_cols = [c for c in FEATURE_COLUMNS if c not in int_cols]
     feats[float_cols] = feats[float_cols].astype("float64")
