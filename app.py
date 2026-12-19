@@ -16,7 +16,6 @@ import pandas as pd
 import streamlit as st
 
 from dashboard import graph
-from muleguard import pipeline
 from muleguard.evaluate import (
     TRAIN_SCENARIO,
     TRAIN_SEEDS,
@@ -25,10 +24,13 @@ from muleguard.evaluate import (
     find_rings,
     threshold_sweep,
 )
+from muleguard.features import compute_features
+from muleguard.generator import generate_world
 from muleguard.scoring import (
     DEFAULT_THRESHOLD,
     REDUCTIONS,
     SIGNALS,
+    score_accounts,
     signal_table,
 )
 
@@ -38,8 +40,8 @@ BANNER = ("SIMULATION: all data is synthetic; every parameter is a design assump
           "not a real statistic.")
 SCENARIO_HELP = {
     "standard": "Standard: the scenario the scorecard was tuned on.",
-    "hard": "Hard: held-out. More slow, rented and camouflaged rings; lower report rate.",
-    "shifted": "Shifted: held-out. More crypto exits, deeper chains, structured amounts.",
+    "hard": "Hard: not used for tuning. More slow, rented and camouflaged rings; lower report rate.",
+    "shifted": "Shifted: not used for tuning. More crypto exits, deeper chains, structured amounts.",
 }
 
 
@@ -51,26 +53,27 @@ def rs(x: float) -> str:
 # --------------------------------------------------------------------------- #
 # Cached computation
 # --------------------------------------------------------------------------- #
-@st.cache_data(show_spinner="Generating the synthetic world and scoring accounts...")
+@st.cache_data(show_spinner="Generating the synthetic world and scoring accounts...", max_entries=6)
 def load_bundle(scenario: str, seed: int) -> dict:
     """Generate + features + scores once per (scenario, seed).
 
     The threshold is deliberately NOT an argument, so moving the slider never
-    regenerates the world. `with_ml=False` keeps this fast (~2 s); the ML
-    baselines are computed separately in `evaluation_view`.
+    regenerates the world. Nothing here reads labels: the world object carries
+    them, but only `evaluation_view` looks at them.
     """
-    out = pipeline.run(scenario, seed, DEFAULT_THRESHOLD, with_ml=False)
-    return {k: out[k] for k in ("world", "features", "scored", "timings")}
+    world = generate_world(scenario, seed)
+    features = compute_features(world.accounts, world.transactions)
+    return {"world": world, "features": features, "scored": score_accounts(features)}
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=24)
 def ring_view(scenario: str, seed: int, threshold: float) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Detector side only (no labels): suspected rings at this threshold."""
     b = load_bundle(scenario, seed)
     return find_rings(b["scored"], b["world"].transactions, threshold, accounts=b["world"].accounts)
 
 
-@st.cache_data(show_spinner="Evaluating against ground truth...")
+@st.cache_data(show_spinner="Evaluating against ground truth...", max_entries=24)
 def evaluation_view(scenario: str, seed: int, threshold: float, with_ml: bool) -> dict:
     """Examiner side: the only function that reads labels. Re-run per threshold."""
     b = load_bundle(scenario, seed)
@@ -101,7 +104,7 @@ st.caption("An explainable scorecard that scores every account, gives reason cod
 with st.sidebar:
     st.header("Controls")
     scenario = st.selectbox("Scenario", ["standard", "hard", "shifted"], index=0,
-                            help="standard = tuning scenario; hard and shifted are held out.")
+                            help="standard = tuning scenario; hard and shifted were not used for tuning.")
     st.caption(SCENARIO_HELP[scenario])
     seed = int(st.number_input("Seed", min_value=0, max_value=1_000_000, value=42, step=1,
                                help="Same seed + scenario always gives the same world."))
@@ -317,7 +320,7 @@ with tab_eval:
             st.write("No mules were missed at this threshold.")
         else:
             cols = [c for c in ["score", "role", "ring_kind", "ring_id", "reason_codes",
-                                "fwd_share_24h", "fwd_share_72h", "pass_through", "taint",
+                                "quick_out_share_24h", "quick_out_share_72h", "pass_through", "taint",
                                 "account_age_days", "exit_share"] if c in missed.columns]
             st.dataframe(missed[cols].rename_axis("account").reset_index().round(2),
                          width="stretch", hide_index=True)

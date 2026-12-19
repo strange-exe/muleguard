@@ -24,6 +24,13 @@ def _precision_metrics(at: AppTest) -> list:
     return [m for m in at.metric if m.label == "Precision"]
 
 
+def _label_columns(at: AppTest) -> list[str]:
+    """Columns of any table on the page that would reveal ground truth."""
+    hidden = ("is_mule", "true_mule", "role", "ring_kind", "ring_id", "is_illicit")
+    return [str(c) for df in at.dataframe for c in df.value.columns
+            if any(h in str(c) for h in hidden)]
+
+
 def _all_text(at: AppTest) -> str:
     parts = [str(x.value) for x in at.markdown]
     for kind in (at.info, at.warning, at.error, at.caption):
@@ -36,12 +43,14 @@ def test_default_page_renders_with_banner_and_no_labels(page):
     assert "SIMULATION" in _all_text(page)
     assert "Ground truth is hidden" in _all_text(page)
     assert _precision_metrics(page) == []
+    assert not _label_columns(page)
 
 
 def test_reveal_scenario_and_threshold_changes_render(page):
     page.sidebar.toggle[0].set_value(True).run()
     assert not page.exception, page.exception
     assert _precision_metrics(page)
+    assert _label_columns(page)
 
     page.sidebar.selectbox[0].set_value("hard").run()
     assert not page.exception, page.exception
@@ -52,3 +61,4 @@ def test_reveal_scenario_and_threshold_changes_render(page):
     page.sidebar.toggle[0].set_value(False).run()
     assert not page.exception, page.exception
     assert _precision_metrics(page) == []
+    assert not _label_columns(page)
