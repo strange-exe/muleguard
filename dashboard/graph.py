@@ -28,27 +28,34 @@ from muleguard.scoring import DEFAULT_THRESHOLD, HIGH_THRESHOLD
 # --------------------------------------------------------------------------- #
 # Palette (single source of truth)
 # --------------------------------------------------------------------------- #
-# Categorical palette: first five slots of the dataviz skill's pre-validated
-# default (light mode). Validator: no hard-gate failures; the contrast WARN for
-# orange / aqua / yellow / magenta is relieved by direct value labels and a
-# "View as table" expander under every chart.
+# The dashboard is dark (see .streamlit/config.toml), so every colour here is the
+# dark-surface step of its hue, chosen for that surface and not a flipped light value.
+# Categorical palette: first five slots of the dataviz skill's default, dark steps.
+# Validator run against SURFACE (mode dark): lightness band, chroma, colour-blind
+# separation (worst adjacent pair 11.1), normal-vision separation and 3:1 contrast
+# all pass. Direct value labels and a "View as table" expander remain under every chart.
+SURFACE = "#14161a"          # must match backgroundColor in .streamlit/config.toml
 METHOD_COLORS: dict[str, str] = {
-    "Scorecard (ours)": "#257de0",     # blue
-    "Busiest accounts": "#f47230",     # orange
-    "Pass-through rule": "#00b894",    # aqua
-    "Logistic regression": "#f2a600",  # yellow
-    "Gradient boosting": "#ee7fac",    # magenta
+    "Scorecard (ours)": "#338ced",     # blue
+    "Busiest accounts": "#e76624",     # orange
+    "Pass-through rule": "#00a888",    # aqua
+    "Logistic regression": "#d28e05",  # yellow
+    "Gradient boosting": "#e24d8b",    # magenta
 }
 SERIES_BLUE = METHOD_COLORS["Scorecard (ours)"]
 SERIES_ORANGE = METHOD_COLORS["Busiest accounts"]
 
 # Status palette, reserved for risk bands (never used for categories).
 BAND_COLORS: dict[str, str] = {"high": "#dc3c3d", "medium": "#fbb315", "low": "#0aac23"}
-EXTERNAL_COLOR = "#8a8a8a"   # neutral grey: not an account of any bank
-TEXT_COLOR = "#191919"
-MUTED_COLOR = "#666666"
-GRID_COLOR = "rgba(0,0,0,0.08)"
-EDGE_COLOR = "rgba(90,90,90,0.45)"
+EXTERNAL_COLOR = "#9aa0aa"   # neutral grey: not an account of any bank
+TEXT_COLOR = "#efefef"
+MUTED_COLOR = "#9c9c9c"
+GRID_COLOR = "#2c2f36"
+HOVER_BG = "#22262d"
+# Lines in the network graph. Kind is carried by dash as well as colour.
+EDGE_COLOR = "rgba(190,196,206,0.40)"   # ordinary transfer
+EDGE_EXIT_COLOR = "#00a888"             # money leaving as cash or to a crypto exchange
+EDGE_REPORTED_COLOR = "#338ced"         # includes a payment a victim reported
 
 METHOD_LABELS: dict[str, str] = {
     "scorecard": "Scorecard (ours)",
@@ -60,14 +67,14 @@ METHOD_LABELS: dict[str, str] = {
 
 
 def _base_layout(fig: go.Figure, height: int, title: str | None = None) -> go.Figure:
-    """Shared look: white surface, normal text colour, small margins."""
+    """Shared look: dark surface, normal text colour, small margins."""
     fig.update_layout(
         height=height, title=dict(text=title, font=dict(size=15, color=TEXT_COLOR)) if title else None,
-        paper_bgcolor="white", plot_bgcolor="white",
+        paper_bgcolor=SURFACE, plot_bgcolor=SURFACE,
         font=dict(color=TEXT_COLOR, size=13),
         margin=dict(l=10, r=10, t=50 if title else 20, b=10),
         legend=dict(font=dict(color=TEXT_COLOR)),
-        hoverlabel=dict(font=dict(color=TEXT_COLOR), bgcolor="white"),
+        hoverlabel=dict(font=dict(color=TEXT_COLOR), bgcolor=HOVER_BG, bordercolor=GRID_COLOR),
     )
     return fig
 
@@ -79,14 +86,20 @@ def _base_layout(fig: go.Figure, height: int, title: str | None = None) -> go.Fi
 KIND_STYLE: dict[str, tuple[str, str]] = {
     "flagged_high": ("Flagged, high risk: score 70+ (red diamond)", "diamond"),
     "flagged_medium": ("Flagged, medium risk (amber square)", "square"),
-    "bridge": ("Bridge candidate, not flagged: review (dark triangle)", "triangle-up"),
+    "bridge": ("Bridge candidate, not flagged: review (white triangle)", "triangle-up"),
     "neighbour": ("Unflagged counterparty (grey circle)", "circle"),
     "external": ("Exit: cash or crypto exchange (cross)", "x"),
 }
+# Line kinds -> (legend name, colour, dash).
+EDGE_STYLE: dict[str, tuple[str, str, str]] = {
+    "transfer": ("Transfer between accounts", EDGE_COLOR, "solid"),
+    "exit": ("Money leaving as cash or crypto", EDGE_EXIT_COLOR, "solid"),
+    "reported": ("Includes a victim-reported payment (dashed)", EDGE_REPORTED_COLOR, "dash"),
+}
 # Unflagged nodes are drawn in neutral greys, not the green "low" status colour:
 # green would read as "cleared", which the detector never claims.
-BRIDGE_COLOR = "#4a4a4a"
-NEIGHBOUR_COLOR = "#c4c4c4"
+BRIDGE_COLOR = "#e4e7ec"
+NEIGHBOUR_COLOR = "#6b717c"
 
 
 @dataclass
@@ -101,6 +114,19 @@ class NetworkResult:
 
 def _fmt_rs(x: float) -> str:
     return f"Rs {x:,.0f}"
+
+
+def _fmt_short(x: float) -> str:
+    """Compact rupees for labels on the graph (lakh = 100,000)."""
+    if x >= 1e5:
+        return f"Rs {x / 1e5:.1f} L"
+    if x >= 1e3:
+        return f"Rs {x / 1e3:.0f}k"
+    return f"Rs {x:.0f}"
+
+
+def _is_exit(node: str) -> bool:
+    return node.startswith(("CASH|", "EXT_EXCHANGE"))
 
 
 def _band_of(score: float) -> str:
@@ -153,6 +179,81 @@ def _packed_layout(g: nx.Graph) -> dict:
     return pos
 
 
+def _flow_layout(nodes: set[str], edges: pd.DataFrame,
+                 core: set[str]) -> tuple[dict, list[tuple[float, str]], int]:
+    """Left-to-right "follow the money" layout for one ring.
+
+    Columns: accounts that paid the ring | ring accounts, ordered by how many hops
+    they are from the first receivers | where the money went. Within a column,
+    nodes are ordered to sit near what they are connected to (one barycentre pass),
+    which removes most line crossings. Returns positions, column headings and the
+    size of the tallest column (used to set the figure height).
+    Why not a force layout here: it shows that accounts are linked but not the
+    order money moved in, which is the thing an analyst has to explain.
+    """
+    to_core = edges[edges["dst"].isin(core)].groupby("src")["amount"].sum()
+    from_core = edges[edges["src"].isin(core)].groupby("dst")["amount"].sum()
+    senders = {n for n in nodes - core if not _is_exit(n)
+               and to_core.get(n, 0.0) > 0 and to_core.get(n, 0.0) >= from_core.get(n, 0.0)}
+    receivers = nodes - core - senders
+
+    dg = nx.DiGraph()
+    dg.add_nodes_from(core)
+    dg.add_edges_from((s, d) for s, d in zip(edges["src"], edges["dst"]) if s in core and d in core)
+    entry = {d for s, d in zip(edges["src"], edges["dst"]) if s in senders and d in core}
+    if not entry:
+        entry = {n for n in core if dg.in_degree(n) == 0} or set(core)
+    hops = {}
+    for start in sorted(entry):
+        for n, h in nx.single_source_shortest_path_length(dg, start).items():
+            hops[n] = min(h, hops.get(n, h))
+    max_hop = min(max(hops.values(), default=0), 3)
+    col = {n: 0 for n in senders}
+    col.update({n: 1 + min(hops.get(n, 0), 3) for n in core})
+    last = 2 + max_hop
+    col.update({n: last for n in receivers})
+
+    money = (edges.groupby("src")["amount"].sum()
+             .add(edges.groupby("dst")["amount"].sum(), fill_value=0.0))
+    und = nx.Graph()
+    und.add_nodes_from(nodes)
+    und.add_edges_from(zip(edges["src"], edges["dst"]))
+    by_col: dict[int, list[str]] = {}
+    for n in sorted(nodes):
+        by_col.setdefault(col[n], []).append(n)
+    tallest = max(len(v) for v in by_col.values())
+    pos: dict = {}
+
+    def place(c: int, order: list[str]) -> None:
+        # each column uses the full height, but a short column is not stretched edge to edge
+        step = min(2.0 / max(len(order) - 1, 1), 0.5)
+        stagger = c not in (0, last) and len(order) > 1
+        for i, n in enumerate(order):
+            dx = (0.16 if i % 2 else -0.16) if stagger else 0.0
+            pos[n] = (c + dx, ((len(order) - 1) / 2 - i) * step)
+
+    def bary(n: str, side) -> float:
+        ys = [pos[m][1] for m in und.neighbors(n) if m in pos and side(col[m], col[n])]
+        return float(np.mean(ys)) if ys else 0.0
+
+    for c in sorted(by_col):          # left to right: sit near what feeds you
+        if c == min(by_col):
+            order = sorted(by_col[c], key=lambda n: (-money.get(n, 0.0), n))
+        else:
+            order = sorted(by_col[c], key=lambda n: (-bary(n, lambda a, b: a < b), -money.get(n, 0.0), n))
+        place(c, order)
+    first = min(by_col)               # then the first column sits near what it feeds
+    place(first, sorted(by_col[first], key=lambda n: (-bary(n, lambda a, b: a > b), n)))
+
+    heads = []
+    if senders:
+        heads.append((0.0, "<b>MONEY IN</b><br>accounts that paid the ring"))
+    heads.append((1 + max_hop / 2, "<b>SUSPECTED RING</b><br>money moves left to right"))
+    if receivers:
+        heads.append((float(last), "<b>MONEY OUT</b><br>cash, crypto, onward payments"))
+    return pos, heads, tallest
+
+
 def build_network(
     scored: pd.DataFrame,
     transactions: pd.DataFrame,
@@ -174,7 +275,12 @@ def build_network(
     hover text; their other edges are never drawn.
     `cluster_id=None` is the overview: every flagged account, bridge candidates
     and exits only, because victims who paid several rings would otherwise glue
-    the rings into one blob. A single ring also shows its unflagged counterparties.
+    the rings into one blob. A single ring also shows its unflagged counterparties,
+    is laid out left to right in the order money moved (`_flow_layout`), and carries
+    account labels and amounts on its biggest lines.
+    Node size grows with the money an account handled in the whole period. Line
+    colour and dash say what kind of movement it is (`EDGE_STYLE`). Everything
+    drawn comes from transactions and scores; labels are never read here.
     """
     bank_of = accounts.set_index("account_id")["bank"]
     is_account = set(scored.index.astype(str))
@@ -213,7 +319,7 @@ def build_network(
     a = a[~a["other"].isin(core)]
     # Salary, bill and "other" externals say nothing about a ring; keep only exits
     # (cash, crypto exchange) among the external neighbours.
-    is_exit = a["other"].str.startswith(("CASH|", "EXT_EXCHANGE"))
+    is_exit = a["other"].map(_is_exit)
     a = a[is_exit] if cluster_id is None else a[a["other"].isin(is_account) | is_exit]
     pair_money = a.groupby(["core_node", "other"])["amount"].sum().reset_index()
     pair_money["rank"] = pair_money.groupby("core_node")["amount"].rank(
@@ -235,10 +341,21 @@ def build_network(
                         transactions[["dst", "src"]].rename(columns={"dst": "a", "src": "b"})]
                        ).groupby("a")["b"].nunique()
 
-    g = nx.Graph()
-    g.add_nodes_from(nodes_set)
-    g.add_edges_from(zip(edges["src"], edges["dst"]))
-    pos = _packed_layout(g)
+    focus = cluster_id is not None
+    heads: list[tuple[float, str]] = []
+    tallest = 0
+    if focus:
+        pos, heads, tallest = _flow_layout(nodes_set, edges, core)
+    else:
+        g = nx.Graph()
+        g.add_nodes_from(nodes_set)
+        g.add_edges_from(zip(edges["src"], edges["dst"]))
+        pos = _packed_layout(g)
+
+    # Money each account handled over the whole period (drives node size and hover).
+    money_out = transactions.groupby("src")["amount"].sum()
+    money_in = transactions.groupby("dst")["amount"].sum()
+    cash_in = edges[edges["dst"].str.startswith("CASH|")].set_index("dst")["amount"]
 
     rows = []
     seed_set, bridge_set = set(seeds), set(bridges)
@@ -246,7 +363,10 @@ def build_network(
         if n.split("|")[0] == "CASH" or n not in is_account:
             kind, score, bank, why = "external", np.nan, "-", ""
             label = "CASH" if n.startswith("CASH|") else n
+            m_in = float(cash_in.get(n, money_in.get(n, 0.0)))
+            m_out = float(money_out.get(n, 0.0))
         else:
+            m_in, m_out = float(money_in.get(n, 0.0)), float(money_out.get(n, 0.0))
             score = float(scored.at[n, "score"])
             bank = str(bank_of.get(n, "?"))
             why = str(scored.at[n, "reasons"])
@@ -267,70 +387,121 @@ def build_network(
         rows.append({"node": n, "label": label, "kind": kind, "bank": bank, "score": score,
                      "band": band, "colour": colour, "reasons": why,
                      "counterparties": int(degree.get(n, 0)) if kind != "external" else np.nan,
+                     "received": m_in, "sent": m_out,
                      "x": pos[n][0], "y": pos[n][1]})
     nodes = pd.DataFrame(rows)
     nidx = nodes.set_index("node")
 
     fig = go.Figure()
 
-    # --- edges: bucketed by width (Plotly lines have one width per trace) ----
-    edges = edges.assign(width=(0.6 + 0.7 * np.log10(1 + edges["amount"] / 1000)).round(1))
-    for w, grp in edges.groupby("width"):
+    # --- edges: one trace per (kind, width); Plotly lines have one style per trace
+    edges = edges.assign(
+        width=(0.6 + 0.7 * np.log10(1 + edges["amount"] / 1000)).round(1),
+        kind=np.where(edges["reported"] > 0, "reported",
+                      np.where(edges["dst"].map(_is_exit), "exit", "transfer")))
+    for (kind, w), grp in edges.groupby(["kind", "width"]):
+        _, colour, dash = EDGE_STYLE[kind]
         xs, ys = [], []
         for s, d in zip(grp["src"], grp["dst"]):
             xs += [nidx.at[s, "x"], nidx.at[d, "x"], None]
             ys += [nidx.at[s, "y"], nidx.at[d, "y"], None]
-        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(width=float(w), color=EDGE_COLOR),
+        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", opacity=1.0 if kind == "transfer" else 0.75,
+                                 line=dict(width=float(w), color=colour, dash=dash),
                                  hoverinfo="skip", showlegend=False))
     # invisible midpoints carry the edge hover text (direction, total, count)
     mx = (edges["src"].map(nidx["x"]) + edges["dst"].map(nidx["x"])) / 2
     my = (edges["src"].map(nidx["y"]) + edges["dst"].map(nidx["y"])) / 2
     etext = [f"{html.escape(nidx.at[s, 'label'])} &rarr; {html.escape(nidx.at[d, 'label'])}"
              f"<br>{_fmt_rs(amt)} in {n} payment(s)"
-             + (f"<br>{int(rep)} reported as fraud" if rep else "")
-             for s, d, amt, n, rep in zip(edges["src"], edges["dst"], edges["amount"],
-                                          edges["n"], edges["reported"])]
+             + (f"<br>{int(rep)} reported as fraud by the sender" if rep else "")
+             + ("<br>Leaves the banking system here" if k == "exit" else "")
+             for s, d, amt, n, rep, k in zip(edges["src"], edges["dst"], edges["amount"],
+                                             edges["n"], edges["reported"], edges["kind"])]
     fig.add_trace(go.Scatter(x=mx, y=my, mode="markers", marker=dict(size=8, opacity=0),
                              text=etext, hoverinfo="text", showlegend=False))
     if len(edges) <= 350:   # arrowheads show direction of money; skipped when too dense
-        for s, d in zip(edges["src"], edges["dst"]):
+        for s, d, k in zip(edges["src"], edges["dst"], edges["kind"]):
             x0, y0, x1, y1 = nidx.at[s, "x"], nidx.at[s, "y"], nidx.at[d, "x"], nidx.at[d, "y"]
             fig.add_annotation(x=x0 + 0.62 * (x1 - x0), y=y0 + 0.62 * (y1 - y0),
                                ax=x0 + 0.5 * (x1 - x0), ay=y0 + 0.5 * (y1 - y0),
                                xref="x", yref="y", axref="x", ayref="y", showarrow=True,
-                               arrowhead=2, arrowsize=1.1, arrowwidth=1, arrowcolor=EDGE_COLOR, text="")
+                               arrowhead=2, arrowsize=1.1, arrowwidth=1,
+                               arrowcolor=EDGE_STYLE[k][1], text="")
+    if focus:               # amounts on the biggest lines, so the picture reads without hovering
+        for r in edges.nlargest(min(6, len(edges)), "amount").itertuples():
+            x0, y0 = nidx.at[r.src, "x"], nidx.at[r.src, "y"]
+            x1, y1 = nidx.at[r.dst, "x"], nidx.at[r.dst, "y"]
+            fig.add_annotation(x=x0 + 0.34 * (x1 - x0), y=y0 + 0.34 * (y1 - y0), xref="x", yref="y",
+                               text=_fmt_short(r.amount), showarrow=False,
+                               font=dict(size=10, color=TEXT_COLOR), bgcolor=SURFACE, borderpad=1)
+    for kind, (name, colour, dash) in EDGE_STYLE.items():   # legend keys for the line kinds
+        if (edges["kind"] == kind).any():
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", name=name,
+                                     line=dict(width=2.5, color=colour, dash=dash), hoverinfo="skip"))
 
     # --- nodes: one trace per kind (own shape and legend entry) ---------------
+    handled = nodes["received"] + nodes["sent"]
+    biggest = float(handled[nodes["kind"] != "external"].max() or 1.0) if len(nodes) else 1.0
+    base_size = {"flagged_high": 13, "flagged_medium": 13, "bridge": 12, "neighbour": 8, "external": 10}
+    if not focus:           # the overview holds every ring, so markers are smaller there
+        base_size = {k: v - 3 for k, v in base_size.items()}
+    grow = 13 if focus else 8
     for kind, (name, symbol) in KIND_STYLE.items():
         sub = nodes[nodes["kind"] == kind]
         if sub.empty:
             continue
         if kind == "external":
-            hover = [f"<b>{html.escape(r.label)}</b><br>External destination or source (not a bank account)"
+            hover = [f"<b>{html.escape(r.label)}</b><br>Not a bank account: money leaves the system here"
+                     f"<br>{_fmt_rs(r.received)} arrived from the accounts shown"
                      for r in sub.itertuples()]
+            size = [base_size[kind]] * len(sub)
         else:
             hover = [f"<b>{html.escape(r.node)}</b> &middot; {html.escape(r.bank)}"
-                     f"<br>Score {r.score:.0f} ({r.band} band)"
+                     f"<br>Score {r.score:.0f} of 100 ({r.band} band)"
+                     f"<br>Received {_fmt_rs(r.received)}, sent {_fmt_rs(r.sent)} in the period"
                      f"<br>{r.counterparties} distinct counterparties"
                      + (" (hub)" if r.counterparties > hub_degree else "")
-                     + (f"<br>{_short_reasons(r.reasons)}" if kind != "neighbour" or r.score >= 20 else "")
+                     + (f"<br><i>Why:</i><br>{_short_reasons(r.reasons)}"
+                        if r.reasons and (kind != "neighbour" or r.score >= 20) else "")
                      for r in sub.itertuples()]
-        size = 15 if kind.startswith("flagged") else 12 if kind == "bridge" else 9
+            # area grows with money handled: sqrt keeps one huge account from dwarfing the rest
+            size = list(base_size[kind] + grow * np.sqrt(handled[sub.index].clip(lower=0) / biggest))
+        if focus and kind in ("flagged_high", "flagged_medium", "bridge"):
+            text = [f"{r.node[-4:]} · {r.score:.0f}" for r in sub.itertuples()]
+        elif focus and kind == "external":
+            text = list(sub["label"])
+        else:
+            text = None
         fig.add_trace(go.Scatter(
-            x=sub["x"], y=sub["y"], mode="markers+text" if (kind == "external" and cluster_id is not None) else "markers",
-            text=list(sub["label"]) if (kind == "external" and cluster_id is not None) else None, textposition="top center",
+            x=sub["x"], y=sub["y"], mode="markers+text" if text else "markers",
+            text=text, textposition="top center",
             textfont=dict(size=10, color=TEXT_COLOR), name=name,
-            marker=dict(symbol=symbol, size=size, color=list(sub["colour"]),
-                        line=dict(width=1.2, color=EXTERNAL_COLOR if kind in ("external", "neighbour") else "#ffffff")),
+            # opacity is set because Plotly fades markers by default once a trace has many points
+            marker=dict(symbol=symbol, size=size, color=list(sub["colour"]), opacity=1.0,
+                        line=dict(width=1.5, color=SURFACE)),
             hovertext=hover, hoverinfo="text"))
 
     fig.update_xaxes(visible=False)
-    fig.update_yaxes(visible=False, scaleanchor="x", scaleratio=1)
-    _base_layout(fig, 680)
-    fig.update_layout(hovermode="closest", legend=dict(orientation="h", x=0, xanchor="left", y=1.02,
-                                                       yanchor="bottom", font=dict(size=12, color=TEXT_COLOR)),
-                      margin=dict(l=5, r=5, t=60, b=10))
-    edges_out = edges[["src", "dst", "amount", "n", "reported"]].rename(columns={"n": "payments"})
+    if focus:
+        last_x = max(x for x, _ in pos.values())
+        fig.update_xaxes(range=[-0.45, last_x + 0.45])
+        fig.update_yaxes(visible=False)
+        for x, text in heads:
+            fig.add_annotation(x=x, y=1.0, xref="x", yref="paper", yanchor="bottom", text=text,
+                               showarrow=False, font=dict(size=12, color=MUTED_COLOR), align="center")
+        _base_layout(fig, int(min(900, max(520, 380 + 16 * tallest))))
+        fig.update_layout(hovermode="closest",
+                          legend=dict(orientation="h", x=0, xanchor="left", y=-0.02, yanchor="top",
+                                      font=dict(size=12, color=TEXT_COLOR)),
+                          margin=dict(l=5, r=5, t=60, b=10))
+    else:
+        fig.update_yaxes(visible=False, scaleanchor="x", scaleratio=1)
+        _base_layout(fig, 700)
+        fig.update_layout(hovermode="closest",
+                          legend=dict(orientation="h", x=0, xanchor="left", y=1.02, yanchor="bottom",
+                                      font=dict(size=12, color=TEXT_COLOR)),
+                          margin=dict(l=5, r=5, t=90, b=10))
+    edges_out = edges[["src", "dst", "amount", "n", "reported", "kind"]].rename(columns={"n": "payments"})
     return NetworkResult(fig, nodes.drop(columns=["colour", "x", "y"]), edges_out, note)
 
 

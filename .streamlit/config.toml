@@ -3,3 +3,12 @@ headless = true
 
 [browser]
 gatherUsageStats = false
+
+# Dark theme. backgroundColor must match SURFACE in dashboard/graph.py, because
+# the charts paint their own background in that colour.
+[theme]
+base = "dark"
+primaryColor = "#338ced"
+backgroundColor = "#14161a"
+secondaryBackgroundColor = "#1d2026"
+textColor = "#efefef"
