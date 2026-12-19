@@ -441,6 +441,10 @@ def compare_methods(world: World, features: pd.DataFrame, scored: pd.DataFrame,
     args = (world.labels, world.transactions, world.txn_labels)
     res = {"scorecard": evaluate(scored, *args, threshold=threshold, with_rings=with_rings)}
     n = res["scorecard"]["n_flagged"]
+    # Same scorecard without the salary reduction M3, at its own threshold: shows what
+    # the stated "bank can recognise salary credits" assumption is worth.
+    no_m3 = score_accounts(features, disabled={"M3"})
+    res["scorecard_no_M3"] = evaluate(no_m3, *args, threshold=threshold, with_rings=with_rings)
     for name, fn in BASELINES.items():
         if name in ("logreg", "gbm"):
             if not with_ml:
