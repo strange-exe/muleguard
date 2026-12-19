@@ -17,10 +17,20 @@ import streamlit as st
 
 from dashboard import graph
 from muleguard import pipeline
-from muleguard.evaluate import (TRAIN_SCENARIO, TRAIN_SEEDS, compare_methods, evaluate,
-                                find_rings, threshold_sweep)
-from muleguard.scoring import (DEFAULT_THRESHOLD, HIGH_THRESHOLD, REDUCTIONS, SIGNALS,
-                               signal_table)
+from muleguard.evaluate import (
+    TRAIN_SCENARIO,
+    TRAIN_SEEDS,
+    compare_methods,
+    evaluate,
+    find_rings,
+    threshold_sweep,
+)
+from muleguard.scoring import (
+    DEFAULT_THRESHOLD,
+    REDUCTIONS,
+    SIGNALS,
+    signal_table,
+)
 
 st.set_page_config(page_title="MuleGuard (simulation)", layout="wide")
 
