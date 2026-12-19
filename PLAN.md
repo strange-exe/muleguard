@@ -302,7 +302,7 @@ A SIMULATION banner is always visible (required by the rules).
 - [x] Synthetic data generator with look-alikes and hard cases (made harder after the first benchmark)
 - [x] Features (three time windows, newest-first quick-out shares, time-ordered taint), scoring with reason codes, ring clustering
 - [x] Evaluation with four baselines, seeds 101-105, two held-out scenarios, ablation, reporting-rate sweep, hard-factor decomposition
-- [x] 205 automated tests passing (Python 3.12 and 3.13)
+- [x] 207 automated tests passing (Python 3.12 and 3.13)
 - [x] Benchmark and analysis (`docs/results/v3_revised_scorecard/`; v2 kept as the "before this change" stage)
 - [x] Dashboard (`app.py`)
 - [x] README with the regenerated numbers
@@ -397,7 +397,7 @@ These go on slide 7 ("If we had more time") as they are.
 | `muleguard/evaluate.py` | Metrics, baselines, ring clustering, benchmark, ablation |
 | `muleguard/pipeline.py`, `__main__.py`, `storage.py` | Glue, command line, CSV files |
 | `dashboard/graph.py`, `app.py` | Network drawing and the dashboard |
-| `tests/` | 205 tests |
+| `tests/` | 207 tests |
 | `docs/results/v1_original_worlds/`, `docs/results/v2_harder_worlds/`, `docs/results/v3_revised_scorecard/` | First (too easy), harder worlds with the frozen scorecard, and current (revised scorecard) benchmark outputs |
 
 ## 13. Limits to state openly
