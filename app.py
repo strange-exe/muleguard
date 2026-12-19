@@ -1,0 +1,353 @@
+"""MuleGuard dashboard (Streamlit): cross-bank money-mule detection on SYNTHETIC data.
+
+Run with:  streamlit run app.py
+
+Layout: a sidebar of controls and five tabs (Network, Alerts, Rings, Evaluation,
+Data). Honesty rules built into the page:
+* a SIMULATION banner is always at the top;
+* the detector's views (Network, Alerts, Rings, Data) never touch ground-truth
+  labels; labels are only read when the "Reveal ground truth" toggle is on, and
+  only the Evaluation tab (plus an optional marker column) uses them.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+import streamlit as st
+
+from dashboard import graph
+from muleguard import pipeline
+from muleguard.evaluate import (TRAIN_SCENARIO, TRAIN_SEEDS, compare_methods, evaluate,
+                                find_rings, threshold_sweep)
+from muleguard.scoring import (DEFAULT_THRESHOLD, HIGH_THRESHOLD, REDUCTIONS, SIGNALS,
+                               signal_table)
+
+st.set_page_config(page_title="MuleGuard (simulation)", layout="wide")
+
+BANNER = ("SIMULATION: all data is synthetic; every parameter is a design assumption, "
+          "not a real statistic.")
+SCENARIO_HELP = {
+    "standard": "Standard: the scenario the scorecard was tuned on.",
+    "hard": "Hard: held-out. More slow, rented and camouflaged rings; lower report rate.",
+    "shifted": "Shifted: held-out. More crypto exits, deeper chains, structured amounts.",
+}
+
+
+def rs(x: float) -> str:
+    """Rupee formatting used everywhere on the page."""
+    return f"Rs {x:,.0f}"
+
+
+# --------------------------------------------------------------------------- #
+# Cached computation
+# --------------------------------------------------------------------------- #
+@st.cache_data(show_spinner="Generating the synthetic world and scoring accounts...")
+def load_bundle(scenario: str, seed: int) -> dict:
+    """Generate + features + scores once per (scenario, seed).
+
+    The threshold is deliberately NOT an argument, so moving the slider never
+    regenerates the world. `with_ml=False` keeps this fast (~2 s); the ML
+    baselines are computed separately in `evaluation_view`.
+    """
+    out = pipeline.run(scenario, seed, DEFAULT_THRESHOLD, with_ml=False)
+    return {k: out[k] for k in ("world", "features", "scored", "timings")}
+
+
+@st.cache_data(show_spinner=False)
+def ring_view(scenario: str, seed: int, threshold: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Detector side only (no labels): suspected rings at this threshold."""
+    b = load_bundle(scenario, seed)
+    return find_rings(b["scored"], b["world"].transactions, threshold, accounts=b["world"].accounts)
+
+
+@st.cache_data(show_spinner="Evaluating against ground truth...")
+def evaluation_view(scenario: str, seed: int, threshold: float, with_ml: bool) -> dict:
+    """Examiner side: the only function that reads labels. Re-run per threshold."""
+    b = load_bundle(scenario, seed)
+    world, scored = b["world"], b["scored"]
+    members, summary = ring_view(scenario, seed, threshold)
+    features = b["features"]
+    metrics = evaluate(scored, world.labels, world.transactions, world.txn_labels, threshold,
+                       features=features, rings=(members, summary))
+    notes: list[str] = []
+    ml = with_ml
+    if ml and scenario == TRAIN_SCENARIO and seed in TRAIN_SEEDS:
+        ml = False
+        notes.append(f"ML baselines skipped: {scenario} seed {seed} is one of their training worlds.")
+    methods = compare_methods(world, features, scored, threshold, with_ml=ml)
+    sweep = threshold_sweep(scored, world.labels)
+    return {"metrics": metrics, "methods": methods, "sweep": sweep, "notes": notes,
+            "labels": world.labels}
+
+
+# --------------------------------------------------------------------------- #
+# Sidebar
+# --------------------------------------------------------------------------- #
+st.warning(BANNER)
+st.title("MuleGuard: cross-bank money-mule detection")
+st.caption("An explainable scorecard that scores every account, gives reason codes, "
+           "groups flagged accounts into suspected rings, and is measured against baselines.")
+
+with st.sidebar:
+    st.header("Controls")
+    scenario = st.selectbox("Scenario", ["standard", "hard", "shifted"], index=0,
+                            help="standard = tuning scenario; hard and shifted are held out.")
+    st.caption(SCENARIO_HELP[scenario])
+    seed = int(st.number_input("Seed", min_value=0, max_value=1_000_000, value=42, step=1,
+                               help="Same seed + scenario always gives the same world."))
+    if scenario == TRAIN_SCENARIO and seed in TRAIN_SEEDS:
+        st.caption("Seeds 1-5 of standard were used for tuning; results there are optimistic.")
+    threshold = float(st.slider("Alert threshold (score)", 20, 90, int(DEFAULT_THRESHOLD), 1,
+                                help="Accounts scoring at or above this are flagged."))
+    reveal = st.toggle("Reveal ground truth", value=False,
+                       help="Shows labels known only to the simulator. Off = analyst's view.")
+    with_ml = st.checkbox("Include ML baselines (slower)", value=False,
+                          help="Logistic regression and gradient boosting, trained on standard "
+                               "seeds 1-5. Takes about 10 s the first time.")
+    st.divider()
+    st.caption("The detector (features, scoring, ring clustering) never reads labels. "
+               "Labels are used only to grade it, and only when the toggle is on.")
+
+bundle = load_bundle(scenario, seed)
+world, scored = bundle["world"], bundle["scored"]
+members, ring_summary = ring_view(scenario, seed, threshold)
+flagged = scored[scored["score"] >= threshold]
+bank_of = world.accounts.set_index("account_id")["bank"]
+
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Accounts", f"{len(scored):,}")
+c2.metric("Transactions", f"{len(world.transactions):,}")
+c3.metric("Flagged accounts", f"{len(flagged):,}")
+c4.metric("Suspected rings", f"{len(ring_summary):,}")
+
+tab_net, tab_alerts, tab_rings, tab_eval, tab_data = st.tabs(
+    ["Network", "Alerts", "Rings", "Evaluation", "Data"])
+
+
+def table_view(df: pd.DataFrame, label: str = "View as table") -> None:
+    """Every chart gets a table twin (accessibility, and lets judges read exact values)."""
+    with st.expander(label):
+        st.dataframe(df, width="stretch", hide_index=True)
+
+
+# --------------------------------------------------------------------------- #
+# Network
+# --------------------------------------------------------------------------- #
+with tab_net:
+    st.subheader("Network of flagged accounts")
+    if ring_summary.empty:
+        options = ["All flagged"]
+    else:
+        options = ["All flagged"] + [int(c) for c in ring_summary["cluster_id"]]
+    sizes = ring_summary.set_index("cluster_id")["n_accounts"].to_dict() if len(ring_summary) else {}
+    choice = st.selectbox("Focus", options, key="net_focus",
+                          format_func=lambda c: c if c == "All flagged"
+                          else f"Suspected ring {c} ({sizes.get(c, '?')} flagged accounts)")
+    res = graph.build_network(scored, world.transactions, world.accounts, members, threshold,
+                              None if choice == "All flagged" else int(choice))
+    st.plotly_chart(res.fig, width="stretch")
+    st.caption("Overview: flagged accounts, bridge candidates and their cash or crypto exits. "
+               "Pick one ring under Focus to also see its unflagged counterparties (largest by "
+               "money). Never every transaction. Arrows show the direction money moved; a thicker "
+               "line means more money (log scale). Hover a node or the middle of a line for details.")
+    if res.note:
+        st.info(res.note)
+    if not res.nodes.empty:
+        show = res.nodes.assign(score=res.nodes["score"].round(1)).drop(columns=["reasons"])
+        table_view(show, "View nodes as table")
+        table_view(res.edges.assign(amount=res.edges["amount"].round(0)), "View edges as table")
+
+# --------------------------------------------------------------------------- #
+# Alerts
+# --------------------------------------------------------------------------- #
+with tab_alerts:
+    st.subheader(f"Alerts: {len(flagged)} accounts at or above score {threshold:.0f}")
+    if flagged.empty:
+        st.info("No accounts are flagged at this threshold. Lower the threshold in the sidebar.")
+    else:
+        alerts = (flagged.sort_values("score", ascending=False)
+                  .join(bank_of)[["bank", "score", "band", "reason_codes", "reasons"]]
+                  .rename_axis("account").reset_index())
+        st.dataframe(alerts, width="stretch", hide_index=True, height=300,
+                     column_config={"score": st.column_config.NumberColumn(format="%.1f"),
+                                    "reasons": st.column_config.TextColumn(width="large")})
+        acct = st.selectbox("Inspect an account", list(alerts["account"]), key="alert_pick")
+        row = scored.loc[acct]
+        left, right = st.columns([3, 2])
+        with left:
+            st.markdown(f"**{acct}** ({bank_of.get(acct, '?')}): score **{row['score']:.1f}**, "
+                        f"band **{row['band']}**")
+            pts = pd.Series({s.code: float(row[f"pts_{s.code}"]) for s in SIGNALS})
+            names = {s.code: f"{s.code} {s.name}" for s in SIGNALS}
+            maxes = pd.Series({names[s.code]: s.points for s in SIGNALS})
+            pts.index = [names[c] for c in pts.index]
+            st.plotly_chart(graph.breakdown_figure(pts, maxes), width="stretch")
+            table_view(pd.DataFrame({"signal": pts.index, "points": pts.values,
+                                     "max_points": maxes.values}))
+            st.caption(f"Signals sum to {pts.sum():.1f} (capped at 100), then reductions "
+                       "multiply the total.")
+        with right:
+            st.markdown("**Reductions applied**")
+            applied = [(r, float(row[f"red_{r.code}"])) for r in REDUCTIONS
+                       if float(row[f"red_{r.code}"]) < 0.999]
+            if applied:
+                for r, m in applied:
+                    st.write(f"- {r.code} {r.name}: score x {m:.2f} (cut {1 - m:.0%})")
+            else:
+                st.write("None.")
+            st.markdown("**Why it was flagged (plain English)**")
+            for part in str(row["reasons"]).split("; "):
+                st.write(f"- {part}")
+        tx = world.transactions
+        mine = tx[(tx["src"] == acct) | (tx["dst"] == acct)].tail(25).copy()
+        mine["direction"] = mine["src"].map(lambda s: "out" if s == acct else "in")
+        mine["counterparty"] = mine.apply(lambda r: r["dst"] if r["src"] == acct else r["src"], axis=1)
+        st.markdown("**Most recent transactions (up to 25)**")
+        st.dataframe(mine.sort_values("timestamp", ascending=False)
+                     [["timestamp", "direction", "counterparty", "amount", "channel", "reported"]],
+                     width="stretch", hide_index=True)
+
+# --------------------------------------------------------------------------- #
+# Rings
+# --------------------------------------------------------------------------- #
+with tab_rings:
+    st.subheader("Suspected rings")
+    st.caption("A ring = flagged accounts linked directly, or through one unflagged "
+               "bridge account. Bridges are listed for review: they may be missed mules.")
+    if ring_summary.empty:
+        st.info("No rings at this threshold.")
+    else:
+        rsum = ring_summary.copy()
+        rsum["money_moved"] = rsum["money_moved"].map(rs)
+        rsum["exit_amount"] = rsum["exit_amount"].map(rs)
+        st.dataframe(rsum, width="stretch", hide_index=True)
+        rid = st.selectbox("Ring", [int(c) for c in ring_summary["cluster_id"]], key="ring_pick",
+                           format_func=lambda c: f"Ring {c} ({sizes.get(c, '?')} flagged accounts)")
+        mem = members[members["cluster_id"] == rid].copy()
+        mem = mem.join(scored[["score", "band", "reason_codes"]], on="account_id")
+        mem["bank"] = mem["account_id"].map(bank_of)
+        mem["status"] = mem["is_bridge"].map({True: "bridge candidate: review", False: "flagged"})
+        if reveal:
+            lab = evaluation_view(scenario, seed, threshold, False)["labels"].set_index("account_id")
+            mem["true_mule (ground truth)"] = mem["account_id"].map(lab["is_mule"])
+        st.dataframe(mem.drop(columns=["is_bridge", "cluster_id"]).sort_values(
+            ["status", "score"], ascending=[False, False]),
+            width="stretch", hide_index=True)
+
+# --------------------------------------------------------------------------- #
+# Evaluation (ground truth only)
+# --------------------------------------------------------------------------- #
+with tab_eval:
+    st.subheader("Evaluation against ground truth")
+    if not reveal:
+        st.info("Ground truth is hidden. Switch on 'Reveal ground truth' in the sidebar to "
+                "see how the detector performs. Until then, nothing on this page is derived "
+                "from labels.")
+    else:
+        ev = evaluation_view(scenario, seed, threshold, with_ml)
+        m = ev["metrics"]
+        st.markdown(f"**Scenario `{scenario}`, seed {seed}.** `standard` is the tuning scenario; "
+                    "`hard` and `shifted` are held out (never used to choose scoring values). "
+                    "ML baselines are trained on standard seeds 1-5. One seed is a single "
+                    "sample, not a reportable result: see the README for 5-seed mean and spread.")
+        for n in ev["notes"]:
+            st.info(n)
+        k = st.columns(6)
+        k[0].metric("Precision", f"{m['precision']:.3f}")
+        k[1].metric("Recall", f"{m['recall']:.3f}")
+        k[2].metric("F1", f"{m['f1']:.3f}")
+        k[3].metric("PR-AUC", f"{m['pr_auc']:.3f}")
+        k[4].metric("Money recall", f"{m['value_recall']:.3f}",
+                    help="Money-weighted recall: share of illicit rupees that touch at least one flagged account.")
+        k[5].metric("Rings caught", f"{m['rings_caught']} / {m['rings_total']}")
+        st.caption(f"Alerts {m['n_flagged']} (true positives {m['tp']}, false alarms {m['fp']}, "
+                   f"missed {m['fn']}). A ring counts as caught when at least half of its "
+                   "members are flagged.")
+
+        st.markdown("#### Scorecard vs baselines at the same alert count")
+        st.caption(f"Every method gets the same budget of {m['n_flagged']} alerts (its top-scored "
+                   "accounts). The scorecard is the explainable choice; comparable accuracy to the "
+                   "ML models is the claim, not higher accuracy.")
+        rows = {"scorecard": m, **ev["methods"]}
+        rows = {graph.METHOD_LABELS[key]: v for key, v in rows.items() if key in graph.METHOD_LABELS}
+        cmp = pd.DataFrame({name: {"Precision": v["precision"], "Recall": v["recall"],
+                                   "PR-AUC": v["pr_auc"]} for name, v in rows.items()}).T
+        st.plotly_chart(graph.methods_figure(cmp), width="stretch")
+        table_view(cmp.round(3).rename_axis("method").reset_index())
+
+        st.markdown("#### Precision and recall against the threshold")
+        sweep = ev["sweep"]
+        st.plotly_chart(graph.sweep_figure(sweep, threshold), width="stretch")
+        table_view(sweep.round(3))
+
+        a, b = st.columns(2)
+        with a:
+            st.markdown("#### Recall by ring kind")
+            rk = pd.Series(m["recall_by_ring_kind"], dtype=float)
+            if rk.empty:
+                st.write("No mules in this world.")
+            else:
+                st.plotly_chart(graph.hbar_figure(rk, "Recall (share of mules flagged)", x_max=1.15),
+                                width="stretch")
+                table_view(rk.rename("recall").rename_axis("ring_kind").reset_index())
+        with b:
+            st.markdown("#### False alarms by role")
+            fp = pd.Series(m["fp_by_role"], dtype=float)
+            if fp.empty or fp.sum() == 0:
+                st.write("No false alarms at this threshold.")
+            else:
+                st.plotly_chart(graph.hbar_figure(fp, "Honest accounts flagged", fmt=".0f"),
+                                width="stretch")
+                table_view(fp.rename("false_alarms").rename_axis("role").reset_index())
+
+        st.markdown("#### Missed mules")
+        missed = m["missed"]
+        if missed.empty:
+            st.write("No mules were missed at this threshold.")
+        else:
+            cols = [c for c in ["score", "role", "ring_kind", "ring_id", "reason_codes",
+                                "fwd_share_24h", "fwd_share_72h", "pass_through", "taint",
+                                "account_age_days", "exit_share"] if c in missed.columns]
+            st.dataframe(missed[cols].rename_axis("account").reset_index().round(2),
+                         width="stretch", hide_index=True)
+
+# --------------------------------------------------------------------------- #
+# Data
+# --------------------------------------------------------------------------- #
+with tab_data:
+    st.subheader("Data (all synthetic)")
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Accounts", f"{len(world.accounts):,}")
+    d2.metric("Transactions", f"{len(world.transactions):,}")
+    d3.metric("Reported payments", f"{int(world.transactions['reported'].sum()):,}")
+    shares = world.transactions.groupby("channel")["amount"].agg(["size", "sum"])
+    shares = pd.DataFrame({"channel": shares.index, "transactions": shares["size"].values,
+                           "share of transactions": (shares["size"] / shares["size"].sum()).round(3).values,
+                           "share of rupees": (shares["sum"] / shares["sum"].sum()).round(3).values})
+    st.markdown("**Channel shares**")
+    st.dataframe(shares, width="stretch", hide_index=True)
+
+    st.markdown("**Accounts**")
+    banks = st.multiselect("Bank", sorted(world.accounts["bank"].unique()), key="acc_bank")
+    acc = world.accounts if not banks else world.accounts[world.accounts["bank"].isin(banks)]
+    st.dataframe(acc.head(200), width="stretch", hide_index=True)
+
+    st.markdown("**Transactions**")
+    chans = st.multiselect("Channel", sorted(world.transactions["channel"].unique()), key="tx_chan")
+    tx = world.transactions if not chans else world.transactions[world.transactions["channel"].isin(chans)]
+    st.dataframe(tx.head(200), width="stretch", hide_index=True)
+    st.caption("Previews show the first 200 rows.")
+
+    out = scored.join(bank_of).rename_axis("account_id").reset_index()
+    st.download_button("Download scored accounts (CSV)", out.to_csv(index=False).encode(),
+                       file_name=f"muleguard_scored_{scenario}_{seed}.csv", mime="text/csv")
+    st.download_button("Download transactions (CSV)", world.transactions.to_csv(index=False).encode(),
+                       file_name=f"muleguard_transactions_{scenario}_{seed}.csv", mime="text/csv")
+
+    st.markdown("**The scorecard**")
+    st.caption("Points are summed (capped at 100); reductions then multiply the total. "
+               "Every ramp value is a design assumption tuned on standard seeds 1-5.")
+    card = signal_table()
+    card["ramp_from"] = card["ramp_from"].astype(str)   # mixed numbers/text break Arrow
+    card["ramp_to"] = card["ramp_to"].astype(str)
+    st.dataframe(card, width="stretch", hide_index=True)
