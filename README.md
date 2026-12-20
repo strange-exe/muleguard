@@ -377,7 +377,7 @@ small rings under all `hard` settings (0.45), then camouflaged and rented mules 
   leave, so forwarding shares are slightly understated near the end of the data.
 - **No external statistic in this repository is verified at its primary source.** The
   build environment could not open the regulators' sites. Check any figure at the source
-  before it goes on a slide (`docs/Mule detection plan review.md`).
+  before it goes on a slide.
 
 ## Repository layout
 
