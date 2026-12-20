@@ -53,9 +53,37 @@ SCENARIO_HELP = {
 }
 
 
+# Page chrome only: a compact header so the first screen shows data, a slim banner that
+# stays visible, and tabs large enough to read as the main navigation. Colours match
+# .streamlit/config.toml.
+PAGE_STYLE = """
+<style>
+.block-container { padding-top: 2.2rem; }
+.mg-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.mg-name { font-size: 2rem; font-weight: 700; letter-spacing: -0.5px; color: #efefef; }
+.mg-tag { font-size: 1rem; color: #a8b0bd; }
+.mg-banner { border-left: 4px solid #e0a52e; background: #2a2618; color: #f1d58a;
+             padding: 6px 12px; font-size: 0.85rem; border-radius: 2px; margin-bottom: 14px; }
+.mg-path { color: #a8b0bd; font-size: 0.9rem; margin: 6px 0 2px; }
+.mg-path b { color: #efefef; font-weight: 600; }
+[data-testid="stTab"] p { font-size: 1.05rem; font-weight: 600; }
+[data-testid="stTabs"] [role="tablist"] { gap: 1.5rem; }
+</style>
+"""
+
+
 def rs(x: float) -> str:
     """Rupee formatting used everywhere on the page."""
     return f"Rs {x:,.0f}"
+
+
+def rs_short(x: float) -> str:
+    """Rupees in lakh or crore, for a headline tile too narrow for the full figure."""
+    if x >= 1e7:
+        return f"{x / 1e7:.2f} crore"
+    if x >= 1e5:
+        return f"{x / 1e5:.1f} lakh"
+    return f"{x:,.0f}"
 
 
 # --------------------------------------------------------------------------- #
@@ -128,10 +156,12 @@ def sample_files() -> tuple[bytes, bytes]:
 # --------------------------------------------------------------------------- #
 # Sidebar
 # --------------------------------------------------------------------------- #
-st.warning(BANNER)
-st.title("MuleGuard: cross-bank money-mule detection")
-st.caption("An explainable scorecard that scores every account, gives reason codes, "
-           "groups flagged accounts into suspected rings, and is measured against baselines.")
+st.markdown(PAGE_STYLE, unsafe_allow_html=True)
+st.markdown(
+    f"<div class='mg-head'><span class='mg-name'>MuleGuard</span>"
+    f"<span class='mg-tag'>Cross-bank money-mule detection, with a reason for every alert</span></div>"
+    f"<div class='mg-banner'>{BANNER}</div>",
+    unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("Controls")
@@ -218,11 +248,24 @@ else:
 flagged = scored[scored["score"] >= threshold]
 bank_of = world.accounts.set_index("account_id")["bank"]
 
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Accounts", f"{len(scored):,}")
-c2.metric("Transactions", f"{len(world.transactions):,}")
-c3.metric("Flagged accounts", f"{len(flagged):,}")
-c4.metric("Suspected rings", f"{len(ring_summary):,}")
+flag_share = len(flagged) / len(scored) if len(scored) else 0.0
+ring_exits = float(ring_summary["exit_amount"].sum()) if not ring_summary.empty else 0.0
+c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 1.35])
+c1.metric("Accounts", f"{len(scored):,}", border=True)
+c2.metric("Transactions", f"{len(world.transactions):,}", border=True)
+c3.metric("Flagged accounts", f"{len(flagged):,}", border=True,
+          help=f"{flag_share:.1%} of all accounts score at or above the threshold of "
+               f"{threshold:.0f}. This is the analyst's review queue.")
+c4.metric("Suspected rings", f"{len(ring_summary):,}", border=True,
+          help="Groups of flagged accounts that moved money to each other.")
+c5.metric("Cash and crypto out (Rs)", rs_short(ring_exits), border=True,
+          help=f"{rs(ring_exits)} in ATM withdrawals and crypto purchases by accounts in the "
+               "suspected rings, over the whole period. Read from the transactions, not "
+               "from labels.")
+st.markdown(
+    "<div class='mg-path'>Suggested path: <b>Alerts</b> (who, and why) &rarr; <b>Rings</b> "
+    "(how they connect, case file) &rarr; <b>Timeline</b> (how early) &rarr; "
+    "<b>Network</b> (the whole picture)</div>", unsafe_allow_html=True)
 
 tab_net, tab_alerts, tab_rings, tab_time, tab_eval, tab_data = st.tabs(
     ["Network", "Alerts", "Rings", "Timeline", "Evaluation", "Data"])
@@ -311,19 +354,28 @@ with tab_alerts:
         alerts = (flagged.sort_values("score", ascending=False)
                   .join(bank_of)[["bank", "score", "band", "reason_codes", "reasons"]]
                   .rename_axis("account").reset_index())
-        shown = alerts.assign(main_reason=alerts["reasons"].str.split("; ").str[0])
+        shown = alerts.assign(
+            main_reason=alerts["reasons"].str.split("; ").str[0],
+            band=alerts["band"].str.capitalize(),
+            n_signals=alerts["reason_codes"].str.split(";").str.len())
         st.caption("Highest score first. Pick an account below to see where its points came from.")
         st.dataframe(
-            shown[["account", "bank", "score", "band", "main_reason", "reason_codes"]],
+            shown[["account", "bank", "score", "band", "n_signals", "main_reason",
+                   "reason_codes"]],
             width="stretch", hide_index=True, height=320,
             column_config={
-                "account": "Account", "bank": "Bank", "band": "Risk band",
+                "account": "Account", "bank": "Bank",
+                "band": st.column_config.TextColumn(
+                    "Risk", help="High at 70 or more, medium from the threshold to 70."),
+                "n_signals": st.column_config.NumberColumn(
+                    "Signals", help=f"How many of the {len(SIGNALS)} signals added points.",
+                    format="%d", width="small"),
                 "score": st.column_config.ProgressColumn(
                     "Score", format="%.0f", min_value=0, max_value=100,
                     help="0 to 100. Flagged at or above the threshold in the sidebar."),
                 "main_reason": st.column_config.TextColumn("Main reason", width="large"),
                 "reason_codes": st.column_config.TextColumn(
-                    "Signals", help="Codes of every signal that added points, strongest first. "
+                    "Codes", help="Codes of every signal that added points, strongest first. "
                                     "The Data tab lists what each code means."),
             })
         acct = st.selectbox("Inspect an account", list(alerts["account"]), key="alert_pick")

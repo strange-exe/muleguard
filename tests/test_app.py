@@ -88,3 +88,14 @@ def test_own_data_path_scores_the_example_files_and_hides_grading():
     flagged = next(m for m in at.metric if m.label == "Flagged accounts")
     assert int(str(flagged.value).replace(",", "")) > 0
     assert at.sidebar.toggle[0].disabled                 # no ground truth to reveal
+
+
+def test_header_tiles_and_alert_table_are_readable(page):
+    """The first screen names the money at stake, and the alert table counts signals."""
+    labels = [m.label for m in page.metric]
+    assert {"Flagged accounts", "Suspected rings", "Cash and crypto out (Rs)"} <= set(labels)
+    money = next(m for m in page.metric if m.label == "Cash and crypto out (Rs)")
+    assert str(money.value)[0].isdigit()
+    alerts = next(df.value for df in page.dataframe if "n_signals" in df.value.columns)
+    assert alerts["n_signals"].between(1, 8).all()
+    assert set(alerts["band"]) <= {"High", "Medium"}
